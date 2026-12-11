@@ -263,7 +263,7 @@ search:
 | `SKILL.md` | 完整技能：命令、升级、故障排除 |
 | `scripts/cloak/cloak-fetch.mjs` | CloakBrowser CLI用法及所有选项 |
 | `scripts/setup.sh` | 系统依赖 |
-| `scripts/check.sh` | 安装后验证 |
+| `scripts/check.sh` | 安装后验证 (任一组件不可用时以退出码 1 结束) |
 | `docker/setup.md` | Docker设置技巧 |
 
 **注意：** `SKILL.md`是使用**OpenCode**语法（`exec`， `node scripts`）编写的。如果你的代理使用不同的格式（Claude Code、Cursor等），请阅读它并在使用该技能前将命令转换为你的代理语法。
@@ -272,10 +272,12 @@ search:
 
 | 变量 | 适用于 | 默认值 |
 |---|---|---|
+| `SEARXNG_URL` | 运行在其他主机或端口上的SearXNG（基础URL或`.../search`） | `http://127.0.0.1:8080` |
 | `CAMOFOX_API_KEY` | Camofox中的评估、会话、清理 | — |
 | `CAMOFOX_ADMIN_KEY` | Camofox停止端点 | — |
+| `CAMOFOX_ACCESS_KEY` | 使用`CAMOFOX_ACCESS_KEY`启动的Camofox（保护除`/health`外的所有路由） | — |
 | `CAMOFOX_URL` | 运行在其他主机或端口上的Camofox | `http://localhost:9377` |
-| `CAMOFOX_CONTAINER` | 恢复时重启的容器 | `camofox-browser` |
+| `CAMOFOX_CONTAINER` | 恢复时重启的容器 (仅限本地Camofox) | `camofox-browser` |
 
 ## 此技能不做什么
 

@@ -263,7 +263,7 @@ search:
 | `SKILL.md` | Skill complète : commandes, escalade, dépannage |
 | `scripts/cloak/cloak-fetch.mjs` | Utilisation de la CLI CloakBrowser et toutes les options |
 | `scripts/setup.sh` | Dépendances système |
-| `scripts/check.sh` | Vérification post-installation |
+| `scripts/check.sh` | Vérification post-installation (se termine avec le code 1 si un composant ne fonctionne pas) |
 | `docker/setup.md` | Conseils de configuration Docker |
 
 **Remarque :** `SKILL.md` est écrite pour la syntaxe **OpenCode** (`exec`, `node scripts`). Si votre agent utilise un format différent (Claude Code, Cursor, etc.), lisez-la et convertissez les commandes dans la syntaxe de votre agent avant d'utiliser la skill.
@@ -272,10 +272,12 @@ search:
 
 | Variable | Requise pour | Défaut |
 |---|---|---|
+| `SEARXNG_URL` | SearXNG sur un autre hôte ou port (URL de base ou `.../search`) | `http://127.0.0.1:8080` |
 | `CAMOFOX_API_KEY` | evaluate, session, cleanup dans Camofox | — |
 | `CAMOFOX_ADMIN_KEY` | Point d'arrêt stop de Camofox | — |
+| `CAMOFOX_ACCESS_KEY` | Camofox démarré avec `CAMOFOX_ACCESS_KEY` (protège toutes les routes sauf `/health`) | — |
 | `CAMOFOX_URL` | Camofox sur un autre hôte ou port | `http://localhost:9377` |
-| `CAMOFOX_CONTAINER` | Conteneur redémarré lors de la récupération | `camofox-browser` |
+| `CAMOFOX_CONTAINER` | Conteneur redémarré lors de la récupération (Camofox local uniquement) | `camofox-browser` |
 
 ## Ce que cette skill NE fait PAS
 

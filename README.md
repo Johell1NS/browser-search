@@ -333,7 +333,7 @@ search:
 | `SKILL.md` | Complete skill: commands, escalation, troubleshooting |
 | `scripts/cloak/cloak-fetch.mjs` | CloakBrowser CLI usage and all options |
 | `scripts/setup.sh` | System dependencies |
-| `scripts/check.sh` | Post-installation verification |
+| `scripts/check.sh` | Post-installation verification (exits with code 1 if a component is not working) |
 | `docker/setup.md` | Docker setup tips |
 
 **Note:** `SKILL.md` is written for **OpenCode** syntax (`exec`, `node scripts`).
@@ -344,10 +344,12 @@ and convert the commands to your agent's syntax before using the skill.
 
 | Variable             | Required for                      | Default |
 |----------------------|-----------------------------------|---------|
+| `SEARXNG_URL`        | SearXNG on another host or port (base URL or `.../search`) | `http://127.0.0.1:8080` |
 | `CAMOFOX_API_KEY`    | evaluate, session, cleanup in Camofox | —   |
 | `CAMOFOX_ADMIN_KEY`  | Camofox stop endpoint             | —       |
+| `CAMOFOX_ACCESS_KEY` | Camofox started with `CAMOFOX_ACCESS_KEY` (protects every route except `/health`) | — |
 | `CAMOFOX_URL`        | Camofox on another host or port   | `http://localhost:9377` |
-| `CAMOFOX_CONTAINER`  | Container restarted on recovery   | `camofox-browser` |
+| `CAMOFOX_CONTAINER`  | Container restarted on recovery (local Camofox only) | `camofox-browser` |
 
 ## What this skill does NOT do
 

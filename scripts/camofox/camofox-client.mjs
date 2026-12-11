@@ -8,8 +8,13 @@ const USER_ID = "opencode-bot";
 const SESSION_KEY = "default";
 // Override with CAMOFOX_URL when Camofox runs on another host or port.
 const BASE_URL = (process.env.CAMOFOX_URL || "http://localhost:9377").replace(/\/+$/, "");
-const API_KEY = process.env.CAMOFOX_API_KEY || "";
-const ADMIN_KEY = process.env.CAMOFOX_ADMIN_KEY || "";
+// Docker recovery (container restart) only makes sense when Camofox runs on this machine.
+const IS_LOCAL = /^(localhost|127(\.\d+){3}|0\.0\.0\.0|\[::1\])$/.test(new URL(BASE_URL).hostname);
+const API_KEY = (process.env.CAMOFOX_API_KEY || "").trim();
+const ADMIN_KEY = (process.env.CAMOFOX_ADMIN_KEY || "").trim();
+// CAMOFOX_ACCESS_KEY gates every route except /health on the server, and is also
+// accepted wherever CAMOFOX_API_KEY is: when set, it is sent on every request.
+const ACCESS_KEY = (process.env.CAMOFOX_ACCESS_KEY || "").trim();
 const REQUEST_TIMEOUT_MS = 60000;
 
 function logStep(msg) {
@@ -34,13 +39,13 @@ async function request(method, path, { body, headers: extraHeaders = {}, rawOutp
     headers["Content-Type"] = "application/json";
   }
 
-  if (API_KEY && path.startsWith("/tabs") && method === "POST") {
-    headers["Authorization"] = `Bearer ${API_KEY}`;
-  }
-  if (API_KEY && path.startsWith("/sessions")) {
-    headers["Authorization"] = `Bearer ${API_KEY}`;
-  }
-  if (API_KEY && path.startsWith("/pressure")) {
+  if (ACCESS_KEY) {
+    headers["Authorization"] = `Bearer ${ACCESS_KEY}`;
+  } else if (API_KEY && (
+    (path.startsWith("/tabs") && method === "POST") ||
+    path.startsWith("/sessions") ||
+    path.startsWith("/pressure")
+  )) {
     headers["Authorization"] = `Bearer ${API_KEY}`;
   }
   if (ADMIN_KEY && path === "/stop") {
@@ -242,6 +247,7 @@ export {
   USER_ID,
   SESSION_KEY,
   BASE_URL,
+  IS_LOCAL,
   logStep,
   request,
   health,

@@ -66,7 +66,7 @@ exec node <skill_dir>/scripts/camofox/camofox.mjs tab close <tabId>
 
 > **Crashed tab:** when Camofox answers `410 page_crashed` / `browser_restarted` (marked retryable by the server), the scripts open a new tab once before giving up.
 
-> **Env vars:** `CAMOFOX_URL` (default `http://localhost:9377`) when Camofox runs on another host or port; `CAMOFOX_CONTAINER` (default `camofox-browser`) is the container restarted when the browser cannot recover by itself.
+> **Env vars:** `CAMOFOX_URL` (default `http://localhost:9377`) when Camofox runs on another host or port; `CAMOFOX_CONTAINER` (default `camofox-browser`) is the container restarted when the browser cannot recover by itself (only when `CAMOFOX_URL` points to this machine); `CAMOFOX_ACCESS_KEY` when the Camofox server was started with it (sent as `Authorization: Bearer` on every request).
 
 ### Docker setup
 
