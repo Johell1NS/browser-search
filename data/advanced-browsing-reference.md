@@ -30,6 +30,9 @@ exec node <skill_dir>/scripts/camofox/camofox.mjs health
 
 # Start browser engine (if health shows browserRunning: false)
 exec node <skill_dir>/scripts/camofox/camofox.mjs start
+
+# Periodic storage cleanup + browser ready (smart-extract runs it once per call)
+exec node <skill_dir>/scripts/camofox/camofox.mjs prepare
 ```
 
 ### Interactive tabs — multi-step on the same tab
@@ -59,7 +62,11 @@ exec node <skill_dir>/scripts/camofox/camofox.mjs tab close <tabId>
 
 > **Timeouts:** when `smart-extract.mjs` gives a Camofox step a timeout, `camofox.mjs` stops itself slightly earlier (`CAMOFOX_DEADLINE_MS`) and closes the tabs it opened. The same happens on SIGTERM/SIGINT.
 
-> **`tab open --wait`:** Waits ~2s after navigation before returning the tabId. Useful for slow-loading sites where subsequent `tab evaluate` would otherwise see a half-rendered DOM.
+> **`tab open --wait`:** Waits for the page to settle (document complete and body text no longer growing, at most 2s) before returning the tabId. Useful for slow-loading sites where subsequent `tab evaluate` would otherwise see a half-rendered DOM. `readability`, `evaluate` and `snapshot` use the same adaptive wait, so static pages are read without a fixed delay.
+
+> **Crashed tab:** when Camofox answers `410 page_crashed` / `browser_restarted` (marked retryable by the server), the scripts open a new tab once before giving up.
+
+> **Env vars:** `CAMOFOX_URL` (default `http://localhost:9377`) when Camofox runs on another host or port; `CAMOFOX_CONTAINER` (default `camofox-browser`) is the container restarted when the browser cannot recover by itself.
 
 ### Docker setup
 
@@ -77,7 +84,7 @@ docker run -d --name camofox-browser --restart unless-stopped \
   ghcr.io/jo-inc/camofox-browser:1.18.1
 ```
 
-Dettagli sui flag (soprattutto `--ulimit core=0`, che evita l'accumulo di core dump) in `<skill_dir>/docker/setup.md`.
+Flag details (especially `--ulimit core=0`, which prevents core dumps from piling up) in `<skill_dir>/docker/setup.md`.
 
 ---
 
@@ -85,15 +92,32 @@ Dettagli sui flag (soprattutto `--ulimit core=0`, che evita l'accumulo di core d
 
 Script: `<skill_dir>/scripts/cloak/cloak-fetch.mjs`
 
+### Several URLs at once
+
+```bash
+exec node <skill_dir>/scripts/cloak/cloak-fetch.mjs "https://a.com" "https://b.com" "https://c.com" [--concurrency 2]
+```
+
+One browser launch for all URLs, a fresh context per URL (cookies and storage are not shared between them), `--concurrency` pages at a time (default 2). With one URL the output is a single JSON object; with several it is `{"results": [...]}` in the order given, a failed URL being `{"url", "error"}`. Not available with `--session` / `--persistent`.
+
 ### Output format
 
 ```bash
+# Main article only (Mozilla Readability, same as Camofox; falls back to the page text)
+exec node <skill_dir>/scripts/cloak/cloak-fetch.mjs "https://example.com" --format readability
+
 # Raw HTML
 exec node <skill_dir>/scripts/cloak/cloak-fetch.mjs "https://example.com" --format html
 
-# Markdown (preserves headings, lists, links)
+# Markdown (preserves headings, lists, links; needs `markitdown` on PATH, otherwise page text)
 exec node <skill_dir>/scripts/cloak/cloak-fetch.mjs "https://example.com" --format markdown
 ```
+
+Every result has `httpStatus`, `challenge` (anti-bot system detected, or null) and `challengeResolved`.
+
+### Timing
+
+Navigation waits for `domcontentloaded`, then for network idle at most 5s; `--wait <ms>` (default 1000) is the maximum extra time for the page text to settle and ends earlier on static pages. A detected challenge is given up to 20s to resolve.
 
 ### Lazy loading (scroll)
 
@@ -152,15 +176,15 @@ exec node <skill_dir>/scripts/cloak/cloak-script.mjs \
 
 ## SearXNG — `searxng.mjs`
 
-Tuning del rate-limit della modalità multi-query (serie con pausa tra le query).
+Rate-limit tuning for the multi-query mode (queries run in series with a pause between them).
 
-### Env var
+### Env vars
 
-| Var | Valore | Default |
+| Var | Value | Default |
 |---|---|---|
-| `SEARXNG_QUERY_DELAY` | Pausa in ms tra query consecutive della modalità multi-query; `0` la disattiva | `3000` |
-| `SEARXNG_URL` | Indirizzo di SearXNG (anche con `/search` finale). Se impostata, lo script non riavvia nessun container in caso di errore | `http://127.0.0.1:8080` |
-| `SEARXNG_TIMEOUT_MS` | Timeout in ms di ogni richiesta a SearXNG | `30000` |
+| `SEARXNG_QUERY_DELAY` | Pause in ms between consecutive queries in multi-query mode; `0` disables it | `3000` |
+| `SEARXNG_URL` | SearXNG address (a trailing `/search` is accepted). When set, the script never restarts a container on errors | `http://127.0.0.1:8080` |
+| `SEARXNG_TIMEOUT_MS` | Timeout in ms of each request to SearXNG | `30000` |
 
 ```bash
 SEARXNG_QUERY_DELAY=5000 exec node <skill_dir>/scripts/searxng/searxng.mjs search --query "q1" --query "q2"

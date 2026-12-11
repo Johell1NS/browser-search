@@ -274,6 +274,8 @@ search:
 |---|---|---|
 | `CAMOFOX_API_KEY` | Camofox의 evaluate, session, cleanup | — |
 | `CAMOFOX_ADMIN_KEY` | Camofox stop 엔드포인트 | — |
+| `CAMOFOX_URL` | 다른 호스트나 포트의 Camofox | `http://localhost:9377` |
+| `CAMOFOX_CONTAINER` | 복구 시 재시작되는 컨테이너 | `camofox-browser` |
 
 ## 이 스킬이 하지 않는 것
 

@@ -274,6 +274,8 @@ search:
 |---|---|---|
 | `CAMOFOX_API_KEY` | evaluate, session, cleanup в Camofox | — |
 | `CAMOFOX_ADMIN_KEY` | Точка остановки Camofox | — |
+| `CAMOFOX_URL` | Camofox на другом хосте или порту | `http://localhost:9377` |
+| `CAMOFOX_CONTAINER` | Контейнер, перезапускаемый при восстановлении | `camofox-browser` |
 
 ## ЧТО этот навык НЕ делает
 

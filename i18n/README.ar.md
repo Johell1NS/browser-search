@@ -274,6 +274,8 @@ search:
 |---|---|---|
 | `CAMOFOX_API_KEY` | evaluate، session، cleanup في Camofox | — |
 | `CAMOFOX_ADMIN_KEY` | نقطة إيقاف Camofox | — |
+| `CAMOFOX_URL` | Camofox على مضيف أو منفذ آخر | `http://localhost:9377` |
+| `CAMOFOX_CONTAINER` | الحاوية التي يُعاد تشغيلها عند الاسترداد | `camofox-browser` |
 
 ## ما لا تفعله هذه المهارة
 

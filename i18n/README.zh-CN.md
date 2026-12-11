@@ -274,6 +274,8 @@ search:
 |---|---|---|
 | `CAMOFOX_API_KEY` | Camofox中的评估、会话、清理 | — |
 | `CAMOFOX_ADMIN_KEY` | Camofox停止端点 | — |
+| `CAMOFOX_URL` | 运行在其他主机或端口上的Camofox | `http://localhost:9377` |
+| `CAMOFOX_CONTAINER` | 恢复时重启的容器 | `camofox-browser` |
 
 ## 此技能不做什么
 

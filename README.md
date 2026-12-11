@@ -346,6 +346,8 @@ and convert the commands to your agent's syntax before using the skill.
 |----------------------|-----------------------------------|---------|
 | `CAMOFOX_API_KEY`    | evaluate, session, cleanup in Camofox | —   |
 | `CAMOFOX_ADMIN_KEY`  | Camofox stop endpoint             | —       |
+| `CAMOFOX_URL`        | Camofox on another host or port   | `http://localhost:9377` |
+| `CAMOFOX_CONTAINER`  | Container restarted on recovery   | `camofox-browser` |
 
 ## What this skill does NOT do
 

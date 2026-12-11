@@ -17,7 +17,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-CAMOFOX_CONTAINER="camofox-browser"
+CAMOFOX_CONTAINER="${CAMOFOX_CONTAINER:-camofox-browser}"
 
 PASSED=true
 SEARXNG_URL="${SEARXNG_URL:-http://127.0.0.1:8080/search}"

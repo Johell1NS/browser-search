@@ -124,14 +124,14 @@ export async function extractState(page, navigationResponse) {
   };
 }
 
-export async function waitForChallenge(page, timeoutMs) {
+// initialResponse: the goto() response. Its headers (e.g. cf-mitigated) are checked right away,
+// so a page without a challenge returns at once instead of waiting for a navigation that never comes.
+export async function waitForChallenge(page, timeoutMs, initialResponse = null) {
   if (timeoutMs <= 0) return { detected: false, resolved: false, timedOut: false, elapsedMs: 0 };
 
   const start = Date.now();
 
-  let navResponse;
-  try { navResponse = await page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 3000 }).catch(() => null); } catch {}
-  let state = await extractState(page, navResponse);
+  let state = await extractState(page, initialResponse);
   let detection = detectChallenge(state);
 
   if (!detection) return { detected: false, resolved: false, timedOut: false, elapsedMs: Date.now() - start };

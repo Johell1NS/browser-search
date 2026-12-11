@@ -274,6 +274,8 @@ search:
 |---|---|---|
 | `CAMOFOX_API_KEY` | Camofox में evaluate, session, cleanup | — |
 | `CAMOFOX_ADMIN_KEY` | Camofox stop एंडपॉइंट | — |
+| `CAMOFOX_URL` | किसी अन्य होस्ट या पोर्ट पर Camofox | `http://localhost:9377` |
+| `CAMOFOX_CONTAINER` | रिकवरी के समय रीस्टार्ट होने वाला कंटेनर | `camofox-browser` |
 
 ## यह स्किल क्या नहीं करती
 

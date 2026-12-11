@@ -6,7 +6,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 
 const USER_ID = "opencode-bot";
 const SESSION_KEY = "default";
-const BASE_URL = "http://localhost:9377";
+// Override with CAMOFOX_URL when Camofox runs on another host or port.
+const BASE_URL = (process.env.CAMOFOX_URL || "http://localhost:9377").replace(/\/+$/, "");
 const API_KEY = process.env.CAMOFOX_API_KEY || "";
 const ADMIN_KEY = process.env.CAMOFOX_ADMIN_KEY || "";
 const REQUEST_TIMEOUT_MS = 60000;
@@ -15,7 +16,7 @@ function logStep(msg) {
   process.stderr.write(`[camofox-client] ${msg}\n`);
 }
 
-async function request(method, path, { body, headers: extraHeaders = {}, rawOutput, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
+async function request(method, path, { body, headers: extraHeaders = {}, rawOutput, timeoutMs = REQUEST_TIMEOUT_MS, quiet = false } = {}) {
   const url = `${BASE_URL}${path}`;
   const urlObj = new URL(url);
 
@@ -51,7 +52,7 @@ async function request(method, path, { body, headers: extraHeaders = {}, rawOutp
     opts.body = JSON.stringify(body);
   }
 
-  logStep(`${method} ${path}`);
+  if (!quiet) logStep(`${method} ${path}`);
 
   const res = await fetch(finalUrl, opts);
 
@@ -186,6 +187,34 @@ async function resetStorageState() {
   return request("DELETE", `/sessions/${USER_ID}/storage_state`);
 }
 
+// Waits up to maxMs for the tab to settle: document complete and body text unchanged
+// between two readings. Replaces a fixed sleep: static pages are done in a few hundred ms,
+// pages still rendering get the whole budget.
+async function waitForSettle(tabId, maxMs = 2000) {
+  if (!(maxMs > 0)) return;
+  const deadline = Date.now() + maxMs;
+  let prev = null;
+  while (Date.now() < deadline) {
+    let cur = null;
+    try {
+      const r = await request("POST", `/tabs/${tabId}/evaluate`, {
+        body: { userId: USER_ID, expression: "document.readyState + ':' + (document.body ? document.body.innerText.length : 0)" },
+        timeoutMs: Math.max(1000, deadline - Date.now()),
+        quiet: true,
+      });
+      cur = r?.result ?? null;
+    } catch { /* page busy or navigating: try again */ }
+    // settled: complete, text present, and grown by less than 2% since the last reading
+    // (live pages such as news homepages keep changing by a few chars forever)
+    if (cur && prev && cur.startsWith("complete:") && prev.startsWith("complete:")) {
+      const a = Number(prev.slice(9)), b = Number(cur.slice(9));
+      if (b > 0 && Math.abs(b - a) <= b * 0.02) return;
+    }
+    prev = cur;
+    await new Promise((r) => setTimeout(r, Math.min(250, Math.max(0, deadline - Date.now()))));
+  }
+}
+
 let _readabilityJs = null;
 
 function getReadabilityJs() {
@@ -238,4 +267,5 @@ export {
   getTabs,
   readability,
   getReadabilityJs,
+  waitForSettle,
 };

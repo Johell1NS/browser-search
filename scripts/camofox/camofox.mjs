@@ -7,6 +7,8 @@ import { execSync } from "node:child_process";
 import * as client from "./camofox-client.mjs";
 
 const subcommand = process.argv[2];
+// Container restarted when the browser cannot recover by itself.
+const CONTAINER = process.env.CAMOFOX_CONTAINER || "camofox-browser";
 
 // Tab create da questo processo e non ancora chiuse: se il processo viene interrotto
 // (segnale o scadenza interna) vengono chiuse prima di uscire, cosi' non restano orfane.
@@ -80,6 +82,7 @@ function usage() {
 
 Subcomandi:
   health                              Stato del browser
+  prepare                             Pulizia storage periodica + browser pronto (prima di comandi in parallelo)
   start                               Avvia browser
   stop                                Ferma browser
   readability <url1> [url2 ...] [--min-chars N]
@@ -152,7 +155,7 @@ async function ensureBrowser({ forceVerify = false } = {}) {
       }
       client.logStep("Recupero via client.start() non riuscito, riavvio container...");
       try {
-        execSync("docker restart camofox-browser", { stdio: "pipe" });
+        execSync(`docker restart ${CONTAINER}`, { stdio: "pipe", windowsHide: true });
       } catch (restartErr) {
         throw new Error("Riavvio container fallito: " + restartErr.message);
       }
@@ -222,7 +225,7 @@ async function recoverStuckBrowser() {
       await client.stop();
     } catch (err) {
       client.logStep(`stop fallito (${err.message.slice(0, 80)}), provo docker restart...`);
-      try { execSync("docker restart camofox-browser", { stdio: "pipe" }); } catch {}
+      try { execSync(`docker restart ${CONTAINER}`, { stdio: "pipe", windowsHide: true }); } catch {}
     }
     await new Promise((r) => setTimeout(r, 2000));
     await ensureBrowser({ forceVerify: true });
@@ -231,22 +234,38 @@ async function recoverStuckBrowser() {
   }
 }
 
+// 410 "page_crashed" / "browser_restarted": the server marks them retryable, a new tab usually works.
+function isRetryableGone(err) {
+  return err?.status === 410 && /page_crashed|browser_restarted|retryable":true/.test(err.message || "");
+}
+
+// CAMOFOX_NO_RECOVERY=1 (several camofox.mjs running in parallel): never stop the browser,
+// it would kill the other processes' tabs. The URL fails and the caller handles it.
+const NO_RECOVERY = !!process.env.CAMOFOX_NO_RECOVERY;
+
 async function withRecoverableTab(url, fn, { waitMs = 0, maxRetries = 1 } = {}) {
   let tab;
   let retried = false;
   let recovered = false;
-  for (let attempt = 0; attempt <= maxRetries + 1; attempt++) {
+  let goneRetried = false;
+  for (let attempt = 0; attempt <= maxRetries + 2; attempt++) {
     try {
       tab = await createTrackedTab(url);
       break;
     } catch (err) {
+      if (isRetryableGone(err) && !goneRetried) {
+        goneRetried = true;
+        client.logStep(`withRecoverableTab: ${err.message.slice(0, 80)}, nuovo tentativo con una tab nuova...`);
+        await new Promise((r) => setTimeout(r, 1000));
+        continue;
+      }
       if (err.status === 503 && !retried) {
         client.logStep(`withRecoverableTab: 503 su createTab (${err.message.slice(0,80)}), retry con forceVerify...`);
         retried = true;
         await ensureBrowser({ forceVerify: true });
         continue;
       }
-      if (isStuckTabError(err) && !recovered && await isBrowserStuck()) {
+      if (isStuckTabError(err) && !recovered && !NO_RECOVERY && await isBrowserStuck()) {
         recovered = true;
         await recoverStuckBrowser();
         continue;
@@ -255,7 +274,7 @@ async function withRecoverableTab(url, fn, { waitMs = 0, maxRetries = 1 } = {}) 
     }
   }
   try {
-    if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
+    if (waitMs > 0) await client.waitForSettle(tab.tabId, waitMs);
     return await fn(tab.tabId, tab);
   } finally {
     try { await closeTrackedTab(tab.tabId); } catch {}
@@ -323,9 +342,8 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
             break;
           }
           if (attempt < maxAttempts) {
-            const delay = 1500;
-            client.logStep(`Readability → null, riprovo tra ${delay}ms...`);
-            await new Promise((r) => setTimeout(r, delay));
+            client.logStep("Readability → null, attendo che la pagina si stabilizzi e riprovo...");
+            await client.waitForSettle(tabId, 1500);
           }
         }
 
@@ -378,7 +396,7 @@ async function cmdSnapshot(url) {
 }
 
 async function cmdScreenshot(url, outputPath) {
-  const out = outputPath || "/tmp/camofox_screenshot.png";
+  const out = outputPath || join(tmpdir(), "camofox_screenshot.png");
   await ensureBrowser();
   await withRecoverableTab(url, async (tabId) => {
     const res = await client.screenshotRaw(tabId);
@@ -448,7 +466,7 @@ async function cmdTab(sub, args) {
             await ensureBrowser({ forceVerify: true });
             continue;
           }
-          if (isStuckTabError(err) && !recovered && await isBrowserStuck()) {
+          if (isStuckTabError(err) && !recovered && !NO_RECOVERY && await isBrowserStuck()) {
             recovered = true;
             await recoverStuckBrowser();
             continue;
@@ -456,10 +474,7 @@ async function cmdTab(sub, args) {
           throw err;
         }
       }
-      if (waitMs > 0) {
-        await new Promise((r) => setTimeout(r, waitMs));
-        await client.evaluate(tab.tabId, "void 0").catch(() => {});
-      }
+      if (waitMs > 0) await client.waitForSettle(tab.tabId, waitMs);
       openTabs.delete(tab.tabId); // deve restare aperta per i comandi successivi
       ok({ tabId: tab.tabId, url: tab.url || url, ...navStatus(tab) });
       return;
@@ -521,7 +536,7 @@ async function cmdTab(sub, args) {
     }
     case "screenshot": {
       if (args.length === 0) usage();
-      const out = args[1] || "/tmp/camofox_screenshot.png";
+      const out = args[1] || join(tmpdir(), "camofox_screenshot.png");
       const res = await client.screenshotRaw(args[0]);
       const buf = Buffer.from(await res.arrayBuffer());
       const dir = dirname(out);
@@ -572,13 +587,21 @@ async function cmdTab(sub, args) {
 
 const [,, , ...args] = process.argv;
 
-if (["readability", "evaluate", "snapshot", "screenshot", "pdf"].includes(subcommand) || (subcommand === "tab" && args[0] === "open")) {
+// CAMOFOX_SKIP_PREPARE=1: the caller (smart-extract) already ran "prepare" once, so parallel
+// processes neither check the storage age nor race to reset it while tabs are open.
+if (!process.env.CAMOFOX_SKIP_PREPARE && (["readability", "evaluate", "snapshot", "screenshot", "pdf"].includes(subcommand) || (subcommand === "tab" && args[0] === "open"))) {
   await maybeResetStorage();
 }
 
 switch (subcommand) {
   case "health":
     await cmdHealth();
+    break;
+  case "prepare":
+    // periodic storage cleanup + browser ready: run once before several commands in parallel
+    await maybeResetStorage();
+    await ensureBrowser();
+    ok({ ready: true });
     break;
   case "start":
     await cmdStart();
