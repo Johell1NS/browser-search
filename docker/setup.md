@@ -31,7 +31,7 @@ docker start camofox-browser 2>/dev/null || docker run -d \
   -e MAX_OLD_SPACE_SIZE=512 \
   -p 127.0.0.1:9377:9377 \
   --env-file .env \
-  ghcr.io/jo-inc/camofox-browser:1.18.1
+  ghcr.io/jo-inc/camofox-browser:1.19.0
 ```
 
 > Some kernels (e.g. Raspberry Pi OS with `cgroup_disable=memory`) have no memory cgroup: Docker then ignores `--memory` and warns "No memory limit support". That is harmless: the Camofox server also has an internal RSS threshold (1500 MB) that restarts the browser.
@@ -48,15 +48,15 @@ docker start camofox-browser 2>/dev/null || docker run -d \
 - **Node heap:** `-e MAX_OLD_SPACE_SIZE=512` raises the server heap limit (image default: 128 MB). With 128 MB the server can hit `FATAL ERROR: Reached heap limit` when it recreates the session and reloads a large `storage-state.json` (several MB). On low-RAM machines 256 is enough.
 - **Persisted storage:** the `camofox-data` volume holds cookies and localStorage of every visited site and grows without limit. The scripts reset it by themselves every 7 days (see `data/advanced-browsing-reference.md`, "Storage" note); no manual action needed.
 - **Log rotation:** `--log-opt max-size=10m --log-opt max-file=3` caps the container logs at 30 MB.
-- **`camofox-data` volume:** keeps cookies/profiles (`/root/.camofox`) when the container is recreated (e.g. for an image upgrade).
+- **`camofox-data` volume:** keeps cookies/profiles (`/root/.camofox`) when the container is recreated (e.g. for an image upgrade). The 1.19.0 release notes announce a non-root layout (`/home/camofox/.camofox`), but the published `1.19.0` image still runs as root and keeps its data in `/root/.camofox`. Before upgrading, check with `docker run --rm --entrypoint sh <image> -c 'id; echo $HOME'`: if the image runs as a non-root user, mount the volume at `<HOME>/.camofox` instead.
 - **Telemetry off:** `CAMOFOX_CRASH_REPORT_ENABLED=false` stops anonymized crash reports from being sent to an external server.
-- **Pinned version:** use the explicit tag (`1.18.1`), not `latest`, so upgrades are always a choice. Check the skill after every upgrade (see below).
+- **Pinned version:** use the explicit tag (`1.19.0`), not `latest`, so upgrades are always a choice. Check the skill after every upgrade (see below).
 
 ## Upgrading / recreating the container
 
 ```bash
 docker pull ghcr.io/jo-inc/camofox-browser:<new-version>
-docker tag ghcr.io/jo-inc/camofox-browser:1.18.1 camofox-browser:<current-version>-backup   # for rollback
+docker tag ghcr.io/jo-inc/camofox-browser:<current-version> camofox-browser:<current-version>-backup   # for rollback
 docker stop camofox-browser && docker rm camofox-browser
 # then run the docker run above again with the new tag (the camofox-data volume keeps the cookies)
 ```

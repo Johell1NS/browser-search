@@ -122,15 +122,67 @@ function ok(data) {
   process.stdout.write(JSON.stringify({ ok: true, ...data }) + "\n");
 }
 
+// True when the server answers /health within 5s, even with an error status (e.g. 503 while recovering).
+async function serverReachable() {
+  try {
+    await client.request("GET", "/health", { timeoutMs: 5000, quiet: true });
+    return true;
+  } catch (err) {
+    return err?.status !== undefined;
+  }
+}
+
+async function waitForServer(maxMs) {
+  const deadline = Date.now() + maxMs;
+  while (Date.now() < deadline) {
+    if (await serverReachable()) return true;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  return false;
+}
+
+function docker(args) {
+  return execSync(`docker ${args}`, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true }).toString().trim();
+}
+
+// Server not reachable (connection refused, network error): for a local Camofox, start the
+// container when it is stopped, or restart it when it is running but does not answer.
+// Remote Camofox and parallel processes (CAMOFOX_NO_RECOVERY) only get a clear error.
+async function ensureServerReachable() {
+  if (await serverReachable()) return;
+  if (!client.IS_LOCAL) throw new Error(`Camofox not reachable at ${client.BASE_URL} (remote: start it on its host)`);
+  if (NO_RECOVERY) throw new Error(`Camofox not reachable at ${client.BASE_URL}`);
+  let running;
+  try {
+    running = docker(`inspect -f "{{.State.Running}}" ${CONTAINER}`) === "true";
+  } catch {
+    throw new Error(`Camofox not reachable at ${client.BASE_URL} and no "${CONTAINER}" container found (set CAMOFOX_CONTAINER)`);
+  }
+  try {
+    if (!running) {
+      client.logStep(`Camofox not reachable: container ${CONTAINER} is stopped, docker start...`);
+      docker(`start ${CONTAINER}`);
+    } else {
+      // Running but silent: it may still be booting, give it a moment before restarting it.
+      if (await waitForServer(15_000)) return;
+      client.logStep(`Camofox not reachable: container ${CONTAINER} does not answer, docker restart...`);
+      docker(`restart ${CONTAINER}`);
+    }
+  } catch (err) {
+    throw new Error(`Camofox not reachable and container ${CONTAINER} could not be started: ${String(err.message || err).slice(0, 120)}`);
+  }
+  if (!(await waitForServer(45_000))) throw new Error(`Camofox container ${CONTAINER} started but the server does not answer at ${client.BASE_URL}`);
+  client.logStep("Camofox server reachable again");
+}
+
 async function ensureBrowser({ forceVerify = false } = {}) {
+  await ensureServerReachable();
   if (!forceVerify) {
     try {
       const h = await client.health();
       if (h.browserRunning && h.browserConnected && (h.consecutiveFailures || 0) <= 5) return;
-    } catch (err) {
-      if (err.status !== 503) {
-        // ECONNREFUSED / network error → prova docker restart come fallback
-      }
+    } catch {
+      // 503 (recovering): handled below
     }
   } else {
     client.logStep("ensureBrowser: forceVerify=true, salto short-circuit e faccio smoke test");
