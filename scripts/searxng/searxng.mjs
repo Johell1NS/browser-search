@@ -6,6 +6,7 @@ const SEARXNG_BASE = (process.env.SEARXNG_URL || "http://127.0.0.1:8080")
   .replace(/\/+$/, "")
   .replace(/\/search$/, "");
 const TIMEOUT_MS = Number(process.env.SEARXNG_TIMEOUT_MS) || 30000;
+const DEFAULT_LIMIT = 20;
 const subcommand = process.argv[2];
 
 function usage() {
@@ -24,6 +25,7 @@ Flags per "search":
   --time-range <range>       time_range (day, week, month, year)
   --engines <csv>            Restringe a motori specifici (default: tutti gli abilitati)
   --page <n>                 Numero pagina (default: 1)
+  --limit <n>                Massimo risultati per query (default: 20, 0 = tutti)
 
 Variabili d'ambiente:
   SEARXNG_URL <url>          Indirizzo di SearXNG (default: http://127.0.0.1:8080)
@@ -38,6 +40,7 @@ Esempi:
   searxng.mjs search "mountain" --categories images --page 2
   searxng.mjs search "AI" --engines wikipedia
   searxng.mjs search --query "AI news" --time-range week --query "AI models" --lang en
+  searxng.mjs search "AI" --limit 0
   searxng.mjs health
 `);
   process.exit(2);
@@ -60,6 +63,7 @@ function parseFlags(args) {
       case "--time-range":
       case "--time_range":
       case "--engines":
+      case "--limit":
       case "--page": {
         const key = args[i].replace(/^--/, "").replace(/-/g, "_");
         i++;
@@ -81,6 +85,7 @@ const FLAG_ALIASES = {
   "--time_range": "--time-range",
   "--engines": "--engines",
   "--page": "--page",
+  "--limit": "--limit",
 };
 
 function parseQueryGroups(args) {
@@ -176,8 +181,13 @@ async function searchOne(query, flags) {
       page: flags.page || 1,
     },
     result_count: (data.results || []).length,
-    results: (data.results || []).map(mapResult),
+    // some engines return relative redirects ("http:///go/..."): unusable, dropped
+    results: (data.results || []).filter((r) => hasHost(r.url)).map(mapResult),
   };
+  // Results come sorted by score: the top ones are enough in most cases and the rest only cost
+  // tokens. result_count keeps the total; --limit 0 returns everything.
+  const limit = flags.limit === undefined ? DEFAULT_LIMIT : parseInt(flags.limit, 10);
+  if (limit > 0 && out.results.length > limit) out.results = out.results.slice(0, limit);
 
   const unresponsive = (data.unresponsive_engines || []).map(([engine, reason]) => ({
     engine,
@@ -253,9 +263,41 @@ async function cmdSearch() {
     results.push(await searchOne(groups[i].query, groups[i].flags));
   }
 
+  // Multi-query: a URL already returned by an earlier query is dropped from later ones
+  // (counted in "duplicates_removed"), so the same page is not read twice.
+  if (results.length > 1) {
+    const seen = new Set();
+    for (const r of results) {
+      const before = r.results.length;
+      r.results = r.results.filter((x) => {
+        const key = normUrl(x.url);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      if (r.results.length < before) r.duplicates_removed = before - r.results.length;
+    }
+  }
+
   const out =
     groups.length === 1 ? { ok: true, ...results[0] } : { ok: true, searches: results };
-  process.stdout.write(JSON.stringify(out, null, 2) + "\n");
+  // Compact JSON: the indentation only cost tokens.
+  process.stdout.write(JSON.stringify(out) + "\n");
+}
+
+// Checked on the raw string: the URL parser reads "http:///go/x" as host "go".
+function hasHost(u) {
+  return typeof u === "string" && /^[a-z][a-z0-9+.-]*:\/\/[^/?#\s]/i.test(u);
+}
+
+function normUrl(u) {
+  try {
+    const x = new URL(u);
+    x.hash = "";
+    return (x.host.replace(/^www\./, "") + x.pathname.replace(/\/+$/, "") + x.search).toLowerCase();
+  } catch {
+    return String(u);
+  }
 }
 
 async function tryRecover() {

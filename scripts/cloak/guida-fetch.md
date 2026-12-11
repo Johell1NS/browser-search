@@ -107,5 +107,5 @@ node "<skill_dir>/scripts/cloak/cloak-script.mjs" \
 ## Notes
 
 - `cloak-fetch.mjs` includes challenge detection (Cloudflare, Akamai, DataDome, Imperva, PerimeterX, DDoS-Guard) adapted from [opencode-cloak-fetch](https://github.com/partment/opencode-cloak-fetch) (MIT)
-- Launches a fresh Chromium browser every time (~2s startup)
+- Launches a fresh Chromium browser per call (~1-2s startup): pass several URLs in one call to share it (a fresh context per URL)
 - Chromium binary lives in `~/.cloakbrowser/` — to reinstall: `npm install cloakbrowser && node -e "import('cloakbrowser').then(c => c.ensureBinary())"`

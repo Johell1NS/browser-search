@@ -33,7 +33,7 @@ docker start camofox-browser 2>/dev/null || docker run -d \
   ghcr.io/jo-inc/camofox-browser:1.18.1
 ```
 
-> Sul Raspberry Pi di Alessio il kernel ha `cgroup_disable=memory`: `--memory 2g` viene ignorato (Docker avvisa "No memory limit support"). Il container attuale è stato creato senza quel flag; il server ha comunque una soglia RSS interna (1500 MB) che riavvia il browser.
+> Some kernels (e.g. Raspberry Pi OS with `cgroup_disable=memory`) have no memory cgroup: Docker then ignores `--memory` and warns "No memory limit support". That is harmless: the Camofox server also has an internal RSS threshold (1500 MB) that restarts the browser.
 
 ## Security Notes
 
@@ -42,24 +42,26 @@ docker start camofox-browser 2>/dev/null || docker run -d \
 - **Resource limits:** `--memory`, `--cpus`, and `--pids-limit` prevent container runaway.
 - **Writable dirs:** `--tmpfs /tmp` and `--tmpfs /home/camofox/.cache` provide writable temp/cache for browser profiles. `--read-only` is intentionally omitted as Camofox needs writable profile storage.
 - **No new privileges:** `--security-opt no-new-privileges` prevents privilege escalation.
-- **Core dump disabilitati:** `--ulimit core=0` è indispensabile. Firefox (Camoufox) ogni tanto crasha e si riavvia da solo; senza questo flag ogni crash scrive un file `core.*` da 10 MB–1,2 GB in `/app` (con `core_pattern=core` e `LimitCORE=infinity` di Docker). Tra luglio e ottobre 2026 se ne sono accumulati 403 = 28 GB. Con `core=0` il browser si riavvia come prima ma non scrive nulla.
-- **Heap di Node:** `-e MAX_OLD_SPACE_SIZE=512` alza il limite dell'heap del server (default dell'immagine: 128 MB). Con 128 MB il server va in `FATAL ERROR: Reached heap limit` quando ricrea la sessione e rilegge `storage-state.json` (il 21-10-2026 il file era di 7 MB). Su macchine con poca RAM bastano 256.
-- **Storage persistito:** il volume `camofox-data` contiene cookie e localStorage di ogni sito visitato e cresce senza limite. Gli script lo azzerano da soli ogni 7 giorni (vedi `data/advanced-browsing-reference.md`, nota "Storage"); non serve intervenire a mano.
-- **Rotazione log:** `--log-opt max-size=10m --log-opt max-file=3` limita i log del container a 30 MB.
-- **Volume `camofox-data`:** conserva cookie/profili (`/root/.camofox`) quando il container viene ricreato (es. per un aggiornamento immagine).
-- **Telemetria off:** `CAMOFOX_CRASH_REPORT_ENABLED=false` impedisce l'invio di report di crash anonimizzati a un server esterno.
-- **Versione fissa:** usare il tag esplicito (`1.18.1`), non `latest`, così gli aggiornamenti sono sempre una scelta. Verificare la skill dopo ogni upgrade (vedi sotto).
+- **Core dumps disabled:** `--ulimit core=0` is essential. Firefox (Camoufox) crashes now and then and restarts by itself; without this flag every crash writes a 10 MB–1.2 GB `core.*` file in `/app` (Docker's `core_pattern=core` and `LimitCORE=infinity`), and over a few months they can fill tens of GB. With `core=0` the browser restarts as before but writes nothing.
+- **Node heap:** `-e MAX_OLD_SPACE_SIZE=512` raises the server heap limit (image default: 128 MB). With 128 MB the server can hit `FATAL ERROR: Reached heap limit` when it recreates the session and reloads a large `storage-state.json` (several MB). On low-RAM machines 256 is enough.
+- **Persisted storage:** the `camofox-data` volume holds cookies and localStorage of every visited site and grows without limit. The scripts reset it by themselves every 7 days (see `data/advanced-browsing-reference.md`, "Storage" note); no manual action needed.
+- **Log rotation:** `--log-opt max-size=10m --log-opt max-file=3` caps the container logs at 30 MB.
+- **`camofox-data` volume:** keeps cookies/profiles (`/root/.camofox`) when the container is recreated (e.g. for an image upgrade).
+- **Telemetry off:** `CAMOFOX_CRASH_REPORT_ENABLED=false` stops anonymized crash reports from being sent to an external server.
+- **Pinned version:** use the explicit tag (`1.18.1`), not `latest`, so upgrades are always a choice. Check the skill after every upgrade (see below).
 
-## Aggiornamento / ricreazione del container
+## Upgrading / recreating the container
 
 ```bash
-docker pull ghcr.io/jo-inc/camofox-browser:<nuova-versione>
-docker tag ghcr.io/jo-inc/camofox-browser:1.18.1 camofox-browser:<versione-corrente>-backup   # per il rollback
+docker pull ghcr.io/jo-inc/camofox-browser:<new-version>
+docker tag ghcr.io/jo-inc/camofox-browser:1.18.1 camofox-browser:<current-version>-backup   # for rollback
 docker stop camofox-browser && docker rm camofox-browser
-# poi rilanciare il docker run sopra con il nuovo tag (il volume camofox-data mantiene i cookie)
+# then run the docker run above again with the new tag (the camofox-data volume keeps the cookies)
 ```
 
-Dopo l'upgrade eseguire `bash <skill_dir>/scripts/check.sh` e un `smart-extract.mjs` di prova. Diagnostica crash: `docker exec camofox-browser sh -c 'ls /app/core.* 2>/dev/null | wc -l'` deve restituire `0`.
+After the upgrade run `bash <skill_dir>/scripts/check.sh` and a test `smart-extract.mjs`. Crash diagnostics: `docker exec camofox-browser sh -c 'ls /app/core.* 2>/dev/null | wc -l'` must return `0`.
+
+If the container has another name or Camofox listens elsewhere, set `CAMOFOX_CONTAINER` and `CAMOFOX_URL` (see `data/advanced-browsing-reference.md`).
 
 ## Diagnostics
 

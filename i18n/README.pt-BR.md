@@ -274,6 +274,8 @@ search:
 |---|---|---|
 | `CAMOFOX_API_KEY` | evaluate, session, cleanup no Camofox | — |
 | `CAMOFOX_ADMIN_KEY` | Endpoint stop do Camofox | — |
+| `CAMOFOX_URL` | Camofox em outro host ou porta | `http://localhost:9377` |
+| `CAMOFOX_CONTAINER` | Contêiner reiniciado na recuperação | `camofox-browser` |
 
 ## O que esta skill NÃO faz
 

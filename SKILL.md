@@ -58,6 +58,9 @@ exec node <skill_dir>/scripts/searxng/searxng.mjs search "<query>" --categories 
 # Pagination
 exec node <skill_dir>/scripts/searxng/searxng.mjs search "<query>" --page 2
 
+# More results (default: top 20 by score; 0 = all)
+exec node <skill_dir>/scripts/searxng/searxng.mjs search "<query>" --limit 50
+
 # Multiple queries (run in series with a 3s gap between them)
 exec node <skill_dir>/scripts/searxng/searxng.mjs search \
   --query "<q1>" --time-range month \
@@ -70,7 +73,8 @@ exec node <skill_dir>/scripts/searxng/searxng.mjs health
 
 All flags are optional.
 
-**Output:** each result has `title`, `url`, `snippet`, `engine`, `category` and `publishedDate` (null if the engine gives no date). Extra fields appear only when present: `engines` (several engines agree, a good sign), `img_src` for images (the real image URL; `url` is the page), `length`/`iframe_src`/`thumbnail` for videos. At the top level you may also get `suggestions` and `corrections` (rephrase the query), `answers`/`infoboxes` (direct answers) and **`unresponsive_engines`**: engines that failed (CAPTCHA, access denied, timeout). When it lists major engines the results are partial: retry later, or restrict with `--engines` to ones that answer.
+**Output:** compact JSON with the **top 20 results** of each query, sorted by score (`result_count` is the total SearXNG found; use `--limit <n>` for more, `--limit 0` for all). Each result has `title`, `url`, `snippet`, `engine`, `category` and `publishedDate` (null if the engine gives no date). Extra fields appear only when present: `engines` (several engines agree, a good sign), `img_src` for images (the real image URL; `url` is the page), `length`/`iframe_src`/`thumbnail` for videos. At the top level you may also get `suggestions` and `corrections` (rephrase the query), `answers`/`infoboxes` (direct answers) and **`unresponsive_engines`**: engines that failed (CAPTCHA, access denied, timeout). When it lists major engines the results are partial: retry later, or restrict with `--engines` to ones that answer.
+With several `--query`, a URL already returned by an earlier query is removed from the later ones (`duplicates_removed` tells how many), so every URL in the output is new.
 By default, SearXNG searches **all enabled engines**.  
 Use `--engines` only when you need to restrict to specific engines, e.g. `--engines google,wikipedia`.
 
@@ -101,65 +105,38 @@ cd <searxng-dir> && docker compose up -d
 
 **Goal:** extract content from every useful URL returned by SearXNG.
 
-`smart-extract.mjs` is the default tool for extracting content from any URL. It has 3 operation modes, to be used in this order:
+`smart-extract.mjs` is the only command you need to read pages. It tries Camofox first and automatically retries with CloakBrowser **every URL that Camofox could not read** (blocked, challenge, error page, too short), in the same call. You never have to escalate by hand.
 
-1. **Exploratory mode** — extracts page text content (Camofox readability + snapshot)
-2. **Expression mode** — evaluates a specific JS expression on a page (Camofox evaluate + tab open)
-3. **Direct Cloak mode** — uses Cloak to retry URLs that already failed on Camofox
-
-**Workflow:**
-
-**Always start with exploratory mode** to read the page content. You cannot know which selector to use in a JS expression before reading the page first. If after reading you need a specific piece of data, switch to expression mode.
-> [!CAUTION]
-> Do not switch to Cloak (`--fallback`) without exhausting Camofox first. If exploratory mode is insufficient, use `--expr` to explore the rendered DOM. Cloak is extremely slow — use it only as a last resort.
-
-**Base command (1, 2, or n URLs):**
+**Always pass all the URLs you want to read in one call** — it is much faster than one call per URL (one browser start, one cleanup, one CloakBrowser launch for all the failed URLs).
 
 ```bash
+# Read pages (1, 2, or n URLs)
 exec node <skill_dir>/scripts/smart-extract.mjs "<url1>" ["<url2>" ...]
-```
 
-**Examples (modes 1 and 2):**
+# Long pages: cap each content (characters)
+exec node <skill_dir>/scripts/smart-extract.mjs "<url1>" "<url2>" --max-chars 20000
 
-```bash
-# 1. Exploratory: read page content
-exec node <skill_dir>/scripts/smart-extract.mjs "https://example.com"
-
-# 2. Expression: extract specific data (only after reading the page)
+# Extract a specific piece of data (only after reading the page)
 exec node <skill_dir>/scripts/smart-extract.mjs "https://example.com" --expr "document.querySelector('h1')?.textContent"
 ```
 
+**Workflow:** always read the page first (no `--expr`): you cannot know which selector to use before seeing the content. Use `--expr` only when you need a specific value from a page you have already read. With `--expr`, a URL is sent to CloakBrowser only if it looks blocked; an empty result on a loaded page means the selector is wrong, so fix the expression.
+
 **Options:**
+- `--expr "<js>"` — evaluate a JS expression on the page (DOM element → its text, object → JSON)
+- `--max-chars <n>` — cut each content to n characters (`truncated: true` when cut). Default: no limit
+- `--min-chars <n>` — minimum length of a valid page (default: 300, not with `--expr`)
+- `--no-escalate` — Camofox only, no CloakBrowser retry
+- `--fallback` — CloakBrowser only, for URLs that keep failing on Camofox
+- `--wait <ms>` — max extra wait for JS rendering in CloakBrowser (default: 2000)
+- `--timeout <ms>` — per-URL budget (default: 60000)
+- `--verbose` — diagnostic logs on stderr
 
-**Behavior (exploratory or expression mode):**
-- `--expr "<js>"` — evaluate a JS expression on the page
-- `--min-chars <n>` — minimum character threshold for a valid result (default: 300, does not apply with `--expr`)
+**Output:** JSON on stdout with `version`, `mode` (`camofox`: Camofox only; `full-auto`: `escalated` URLs were retried with CloakBrowser; `fallback`), and `results[]` in the order given, one entry per URL with `ok`, `content`, `chars`, `title`, `source` (`camofox-readability`, `camofox-snapshot`, `camofox-render-text`, `camofox-evaluate`, `camofox-tab`, `cloak`), `steps` and, when known, `httpStatus`. A failed URL has `ok: false` and a `reason`; `challenge` appears when CloakBrowser met an anti-bot challenge it could not pass. A `warning` means HTTP 400 or higher: check the content before trusting it.
 
-**Cloak tuning (automatic escalation or `--fallback`):**
-- `--wait <ms>` — extra wait for JS rendering (default: 2000). Passed to Cloak
-- `--timeout <ms>` — general timeout (default: 60000, Cloak receives 2x)
-- `--verbose` — diagnostic logs on stderr. Useful for Cloak debugging
+If `smart-extract.mjs` times out or returns `mode: "partial"` (interrupted, only the URLs already extracted are printed), run `node <skill_dir>/scripts/camofox/camofox.mjs health` before retrying, and re-run only the missing URLs.
 
-**What happens in practice (modes 1 and 2):**
-
-- The script tries Camofox on all URLs. If at least one succeeds, Cloak is not used.
-- If ALL URLs fail on Camofox, the script escalates to Cloak automatically (auto-escalation).
-- If the output shows `mode: "camofox"` with mixed results, manually escalate the failed URLs with `--fallback`.
-- The JSON output indicates `mode: "camofox"` if at least one URL succeeded, `mode: "full-auto"` if auto-escalation to Cloak occurred.
-
-**Last resort — Direct Cloak mode:**
-
-When Camofox failed and auto-escalation did not trigger (mixed mode). Accepts one or more URLs:
-
-```bash
-exec node <skill_dir>/scripts/smart-extract.mjs --fallback "https://url1" "https://url2" "https://url3"
-```
-
-`--fallback` skips Camofox and uses Cloak directly, since the goal is to recover content where Camofox has already proven insufficient.
-
-**Output:** JSON on stdout with `version`, `mode`, `results[]` (one entry per URL with `ok`, `content`, `chars`, `source`, `steps`; on Camofox results also `httpStatus`, plus a `warning` when it is 400 or higher — the content may be an error page or a challenge, so check it before trusting it).
-
-If `smart-extract.mjs` times out or returns `mode: "partial"` (interrupted, only the URLs already extracted are printed), run `node <skill_dir>/scripts/camofox/camofox.mjs health` before retrying, and re-run only the missing URLs, one or two at a time (with `--fallback` if Camofox keeps failing).
+A URL that fails on both tools is unreachable for now: take what you need from the SearXNG snippet and look for another source instead of retrying the same URL.
 
 After reviewing the output, decide: **do you have enough information to answer the user's request exhaustively?** If yes, proceed. If not, go back to SearXNG with new search queries to fill the gaps.
 
@@ -180,6 +157,6 @@ See `<skill_dir>/data/advanced-browsing-reference.md` for the full command refer
 
 ## Technical reference — Prerequisites & Docker containers
 
-**CloakBrowser prerequisite:** after `npx skills add` you must run `npm install` inside the skill directory (`<skill_dir>`) and `node -e "import('cloakbrowser').then(c=>c.ensureBinary())"` — otherwise `cloak-fetch.mjs` and `smart-extract.mjs --fallback` / `full-auto` will fail with `ERR_MODULE_NOT_FOUND: Cannot find package 'cloakbrowser'`. Verify with `bash <skill_dir>/scripts/check.sh` (checks `cloakbrowser npm package installed`) or `bash <skill_dir>/scripts/setup.sh`.
+**CloakBrowser prerequisite:** after `npx skills add` you must run `npm install` inside the skill directory (`<skill_dir>`) and `node -e "import('cloakbrowser').then(c=>c.ensureBinary())"` — otherwise `cloak-fetch.mjs` and the CloakBrowser retry of `smart-extract.mjs` will fail with `ERR_MODULE_NOT_FOUND: Cannot find package 'cloakbrowser'`. Verify with `bash <skill_dir>/scripts/check.sh` (checks `cloakbrowser npm package installed`) or `bash <skill_dir>/scripts/setup.sh`.
 
 Initial setup and diagnostics for SearXNG and Camofox. See `<skill_dir>/docker/setup.md` when needed.

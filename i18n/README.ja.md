@@ -274,6 +274,8 @@ search:
 |---|---|---|
 | `CAMOFOX_API_KEY` | Camofoxのevaluate、session、cleanup | — |
 | `CAMOFOX_ADMIN_KEY` | Camofoxのstopエンドポイント | — |
+| `CAMOFOX_URL` | 別のホストまたはポートで動作するCamofox | `http://localhost:9377` |
+| `CAMOFOX_CONTAINER` | 復旧時に再起動するコンテナ | `camofox-browser` |
 
 ## このスキルがやらないこと
 
