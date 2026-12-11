@@ -189,6 +189,13 @@ if [ -n "$HEALTH" ]; then
         CAMO_STATUS="running"
         ok "Camofox running (${LABEL}, browserConnected: ${BROWSER_OK:-?}, tabs: ${TAB_COUNT:-?}, heap: ${HEAP_MB:-?} MB)"
     fi
+    # Docker's default /dev/shm (64 MB) makes the Firefox renderer crash on heavy pages.
+    if [ -n "$CAMOFOX_NAME" ]; then
+        SHM_BYTES=$(docker inspect "$CAMOFOX_NAME" --format '{{.HostConfig.ShmSize}}' 2>/dev/null || true)
+        if [[ "$SHM_BYTES" =~ ^[0-9]+$ ]] && [ "$SHM_BYTES" -gt 0 ] && [ "$SHM_BYTES" -lt 1073741824 ]; then
+            warn "Camofox /dev/shm is $((SHM_BYTES / 1048576)) MB: heavy pages may crash (\"page crashed\"). Recreate the container with --shm-size=2g (docker/setup.md)"
+        fi
+    fi
 elif [ -n "$CAMOFOX_NAME" ]; then
     fail "Camofox container running ($CAMOFOX_NAME) but API not responding at ${CAMOFOX_URL}"
 elif container_exists 'camofox'; then

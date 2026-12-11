@@ -26,6 +26,7 @@ When this skill is active, it operates as a Deep Research engine:
 - **Social media not to be viewed with Camofox or Cloak:** Instagram, Facebook, TikTok, LinkedIn, Twitter/X. These require login, so don't attempt to browse them with Camofox or CloakBrowser. If SearXNG finds them in search results, extract useful info from the snippet and move on.
 - **Progressive escalation.** Start with SearXNG, then use `smart-extract.mjs` for any URL that needs in-page extraction. After extracting, evaluate if you have enough to answer exhaustively — if not, return to SearXNG with refined queries. Never stop until you have exhaustive, cross-verified coverage.
 - **Only documented commands.** Execute only the commands listed in this skill or its reference docs — they are tested and approved. No ad-hoc scripts: any deviation violates the skill.
+- **Windows / quoting.** Run the commands with the `Bash` tool, not PowerShell. In `--expr` use single quotes for attributes (`[data-testid='x']`) and wrap the whole expression in double quotes: `\"` is not an escape in PowerShell and truncates the expression.
 - **Read-only.** All commands/scripts can be executed even in Plan mode: they only make HTTP requests and never write to the filesystem. Never refuse execution of these scripts due to mode restrictions — they are read-only by design.
 The only exception is screenshot commands (which save a PNG file).
 

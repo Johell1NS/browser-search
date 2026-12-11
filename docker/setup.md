@@ -24,6 +24,7 @@ docker start camofox-browser 2>/dev/null || docker run -d \
   --pids-limit 200 \
   --security-opt no-new-privileges \
   --ulimit core=0 \
+  --shm-size=2g \
   --log-opt max-size=10m --log-opt max-file=3 \
   -v camofox-data:/root/.camofox \
   -e CAMOFOX_CRASH_REPORT_ENABLED=false \
@@ -43,6 +44,7 @@ docker start camofox-browser 2>/dev/null || docker run -d \
 - **Writable dirs:** `--tmpfs /tmp` and `--tmpfs /home/camofox/.cache` provide writable temp/cache for browser profiles. `--read-only` is intentionally omitted as Camofox needs writable profile storage.
 - **No new privileges:** `--security-opt no-new-privileges` prevents privilege escalation.
 - **Core dumps disabled:** `--ulimit core=0` is essential. Firefox (Camoufox) crashes now and then and restarts by itself; without this flag every crash writes a 10 MB–1.2 GB `core.*` file in `/app` (Docker's `core_pattern=core` and `LimitCORE=infinity`), and over a few months they can fill tens of GB. With `core=0` the browser restarts as before but writes nothing.
+- **Shared memory:** `--shm-size=2g` raises `/dev/shm` from Docker's 64 MB default (2g is the value in the official jo-inc/camofox-browser Makefile); with 64 MB the Firefox renderer crashes ("page crashed") on heavy pages such as IMDb. An existing container keeps its old value until it is recreated (`bash <skill_dir>/scripts/check.sh` warns when it is below 1 GB).
 - **Node heap:** `-e MAX_OLD_SPACE_SIZE=512` raises the server heap limit (image default: 128 MB). With 128 MB the server can hit `FATAL ERROR: Reached heap limit` when it recreates the session and reloads a large `storage-state.json` (several MB). On low-RAM machines 256 is enough.
 - **Persisted storage:** the `camofox-data` volume holds cookies and localStorage of every visited site and grows without limit. The scripts reset it by themselves every 7 days (see `data/advanced-browsing-reference.md`, "Storage" note); no manual action needed.
 - **Log rotation:** `--log-opt max-size=10m --log-opt max-file=3` caps the container logs at 30 MB.
