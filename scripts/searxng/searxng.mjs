@@ -194,6 +194,12 @@ async function searchOne(query, flags) {
     reason,
   }));
   if (unresponsive.length) out.unresponsive_engines = unresponsive;
+  // Engines that actually gave results: with only one, nothing is cross-checked between engines.
+  const answered = new Set();
+  for (const r of data.results || []) for (const e of (r.engines?.length ? r.engines : [r.engine])) if (e) answered.add(e);
+  if (answered.size === 1 && unresponsive.length && !flags.engines) {
+    out.warning = `all results come from one engine (${[...answered][0]}): the others failed (see unresponsive_engines). Cross-check with other queries, retry later, or try --engines with other engines enabled on the instance.`;
+  }
   if (data.suggestions?.length) out.suggestions = data.suggestions;
   if (data.corrections?.length) out.corrections = data.corrections;
   const answers = (data.answers || [])

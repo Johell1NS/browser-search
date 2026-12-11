@@ -31,9 +31,15 @@ exec node <skill_dir>/scripts/camofox/camofox.mjs health
 # Start browser engine (if health shows browserRunning: false)
 exec node <skill_dir>/scripts/camofox/camofox.mjs start
 
-# Periodic storage cleanup + browser ready (smart-extract runs it once per call)
+# Periodic storage cleanup + browser ready (smart-extract runs it once per call).
+# Opens a test tab and restarts the browser if tabs do not open
 exec node <skill_dir>/scripts/camofox/camofox.mjs prepare
+
+# Does the browser really open a tab? {"healthy": true|false} in about 10s at most
+exec node <skill_dir>/scripts/camofox/camofox.mjs probe
 ```
+
+`health` can report a running browser that no longer opens tabs: use `probe` to check it, `prepare` to repair it.
 
 ### Interactive tabs — multi-step on the same tab
 
@@ -85,6 +91,8 @@ docker run -d --name camofox-browser --restart unless-stopped \
   ghcr.io/jo-inc/camofox-browser:1.19.0
 ```
 
+> **Windows / Git Bash:** prefix the command with `MSYS_NO_PATHCONV=1` (`MSYS_NO_PATHCONV=1 docker run -d ...`), otherwise `/tmp` and the other container paths are rewritten as Windows paths (e.g. `C:/Program Files/Git/tmp`) and Docker rejects them with `invalid mount path`. Not needed on Linux/macOS or in PowerShell.
+
 Flag details (especially `--ulimit core=0`, which prevents core dumps from piling up, and `--shm-size=2g`, which prevents renderer crashes on heavy pages) in `<skill_dir>/docker/setup.md`.
 
 ---
@@ -115,6 +123,13 @@ exec node <skill_dir>/scripts/cloak/cloak-fetch.mjs "https://example.com" --form
 ```
 
 Every result has `httpStatus`, `challenge` (anti-bot system detected, or null) and `challengeResolved`.
+
+```bash
+# Evaluate a JS expression on the loaded page (DOM element → its text, object → JSON)
+exec node <skill_dir>/scripts/cloak/cloak-fetch.mjs "https://example.com" --expr "document.querySelector('h1')?.textContent"
+```
+
+With `--expr` the content is the expression's result (`format: "expr"`); `exprEmpty: true` when it returned nothing, `exprError` when it threw.
 
 ### Timing
 

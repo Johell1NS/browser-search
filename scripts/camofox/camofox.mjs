@@ -16,8 +16,8 @@ const openTabs = new Set();
 const pendingCreates = new Set();
 let aborting = false;
 
-async function createTrackedTab(url) {
-  const p = client.createTab(url);
+async function createTrackedTab(url, opts) {
+  const p = client.createTab(url, opts);
   pendingCreates.add(p);
   try {
     const tab = await p;
@@ -32,12 +32,12 @@ async function closeTrackedTab(tabId) {
   try { await client.closeTab(tabId); } finally { openTabs.delete(tabId); }
 }
 
-async function abortAndExit(reason, code) {
+async function abortAndExit(reason, code, pendingGraceMs = 20000) {
   if (aborting) return;
   aborting = true;
   const grace = (ms) => new Promise((r) => setTimeout(r, ms).unref?.());
   try {
-    if (pendingCreates.size) await Promise.race([Promise.allSettled([...pendingCreates]), grace(20000)]); // il server crea la tab anche se noi abbandoniamo la richiesta
+    if (pendingCreates.size) await Promise.race([Promise.allSettled([...pendingCreates]), grace(pendingGraceMs)]); // il server crea la tab anche se noi abbandoniamo la richiesta
     await Promise.race([
       Promise.allSettled([...openTabs].map((id) => client.closeTab(id))),
       grace(3000),
@@ -51,8 +51,10 @@ async function abortAndExit(reason, code) {
 process.on("SIGTERM", () => abortAndExit("interrotto (SIGTERM)", 143));
 process.on("SIGINT", () => abortAndExit("interrotto (SIGINT)", 130));
 const deadlineMs = parseInt(process.env.CAMOFOX_DEADLINE_MS, 10);
+// The caller kills the process soon after the deadline: the wait for a pending tab must fit in that margin.
 if (deadlineMs > 0) {
-  setTimeout(() => abortAndExit(`timeout dopo ${deadlineMs} ms`, 1), deadlineMs).unref();
+  const graceMs = Math.max(0, parseInt(process.env.CAMOFOX_DEADLINE_GRACE_MS, 10) || 20000);
+  setTimeout(() => abortAndExit(`timeout dopo ${deadlineMs} ms`, 1, graceMs), deadlineMs).unref();
 }
 
 // Lo storage persistito (cookie + localStorage di ogni sito) cresce senza limite e il server lo
@@ -82,7 +84,9 @@ function usage() {
 
 Subcomandi:
   health                              Stato del browser
-  prepare                             Pulizia storage periodica + browser pronto (prima di comandi in parallelo)
+  prepare                             Pulizia storage periodica + browser pronto (prima di comandi in parallelo);
+                                       apre una tab di prova e riavvia il browser se le tab non si aprono
+  probe                               Il browser apre davvero una tab? ({"healthy": true|false}, ~10 s max)
   start                               Avvia browser
   stop                                Ferma browser
   readability <url1> [url2 ...] [--min-chars N]
@@ -240,7 +244,8 @@ async function ensureBrowser({ forceVerify = false } = {}) {
     await new Promise((r) => setTimeout(r, delay * 1000));
     client.logStep(`Smoke test browser (attesa ${delay}s)...`);
     try {
-      const tab = await createTrackedTab("http://example.com");
+      // 15s: a healthy browser opens example.com in a few seconds, a stuck one never does
+      const tab = await createTrackedTab("http://example.com", { timeoutMs: 15000 });
       try {
         await client.evaluate(tab.tabId, "document.readyState === 'complete' || document.readyState === 'interactive' ? 'ok' : 'loading'");
         client.logStep("Smoke test superato, browser operativo");
@@ -658,11 +663,28 @@ switch (subcommand) {
   case "health":
     await cmdHealth();
     break;
-  case "prepare":
-    // periodic storage cleanup + browser ready: run once before several commands in parallel
-    await maybeResetStorage();
-    await ensureBrowser();
-    ok({ ready: true });
+  case "prepare": {
+    // periodic storage cleanup + browser ready: run once before several commands in parallel.
+    // /health can report a running browser that no longer opens tabs: a test tab is opened,
+    // and the browser is restarted if it does not open.
+    let recovered = false;
+    try {
+      await maybeResetStorage();
+      await ensureBrowser();
+      if (await isBrowserStuck()) {
+        if (NO_RECOVERY) throw new Error("camofox_stuck: tabs do not open");
+        await recoverStuckBrowser();
+        recovered = true;
+        if (await isBrowserStuck()) throw new Error("camofox_stuck: tabs still do not open after the browser restart");
+      }
+    } catch (err) {
+      fail(String(err.message || err));
+    }
+    ok({ ready: true, ...(recovered ? { recovered: true } : {}) });
+    break;
+  }
+  case "probe":
+    ok({ healthy: !(await isBrowserStuck()) });
     break;
   case "start":
     await cmdStart();

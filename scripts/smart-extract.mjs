@@ -43,7 +43,11 @@ BEHAVIOR:
   - Every URL goes through Camofox (readability → snapshot → rendered text, one page load).
   - Every URL that fails is retried automatically with CloakBrowser, all in one browser.
     With --expr only URLs that look blocked (HTTP >= 400, error page, page not loaded)
-    are retried: an empty expression on a loaded page is a selector problem.
+    are retried, and CloakBrowser evaluates the same expression: an empty expression on
+    a loaded page is a selector problem.
+  - Camofox is checked before the first URL (a test tab must open). If it does not
+    respond, or a URL times out and the check then fails, the remaining URLs go straight
+    to CloakBrowser ("warnings" in the output says so).
   - Output: JSON, one entry per URL in "results", in the order given.
 `);
   process.exit(2);
@@ -57,8 +61,13 @@ function log(msg) {
 function run(cmd, args, opts = {}) {
   const timeout = opts.timeout || 30000;
   const env = { ...process.env, ...(opts.env || {}) };
-  // camofox.mjs stops by itself (closing its tabs) shortly before the kill would hit it
-  if (cmd === CAMOFOX) env.CAMOFOX_DEADLINE_MS = String(Math.max(timeout - 3000, 2000));
+  // camofox.mjs stops by itself (closing its tabs) before the kill would hit it: deadline, then up to
+  // 6s for a tab still being created (to close it, not leave it open) and 3s to close the tabs.
+  if (cmd === CAMOFOX) {
+    const margin = timeout >= 20000 ? 10000 : 3000;
+    env.CAMOFOX_DEADLINE_MS = String(Math.max(timeout - margin, 2000));
+    env.CAMOFOX_DEADLINE_GRACE_MS = String(margin === 10000 ? 6000 : 0);
+  }
   const start = Date.now();
   return new Promise((resolve) => {
     const child = execFile(process.execPath, [cmd, ...args], {
@@ -133,6 +142,8 @@ const CHALLENGE_PATTERNS = [
   'checking if the site connection is secure', 'just a moment...', 'enable javascript and cookies to continue',
   'attention required! | cloudflare', 'please complete the security check',
   'press & hold', 'are you a robot', 'captcha-delivery.com', 'ddos protection by',
+  // Reddit: bot wall and cookie wall shown instead of the content
+  'but not for bots', 'let us know your cookie preferences', 'comunicaci le tue preferenze sui cookie',
 ];
 
 function isErrorPage(text) {
@@ -203,6 +214,19 @@ function snapshotText(s) {
 
 // Camofox stuck and the restart in camofox.mjs did not help: the remaining URLs skip Camofox.
 let camofoxStuck = false;
+let camofoxProbed = false;
+const warnings = [];
+
+function markCamofoxStuck(why) {
+  if (camofoxStuck) return;
+  camofoxStuck = true;
+  warnings.push(`Camofox not responding (${why}): the remaining URLs were read with CloakBrowser only. Run 'camofox.mjs prepare' before the next call; if it keeps failing, restart the Camofox container.`);
+  log(`Camofox stuck (${why}): skipping Camofox for the remaining URLs`);
+}
+
+function isTimeoutStep(s) {
+  return /timeout|timed out/i.test(s.reason || '');
+}
 
 function finish(url, steps, start, ctx, fields) {
   const r = { url, ...fields, steps, elapsedMs: Date.now() - start };
@@ -291,8 +315,12 @@ async function processCamofox(url, opts) {
   const steps = [];
   const r = opts.expr ? await camofoxExpr(url, opts, ctx, steps, start) : await camofoxRead(url, opts, ctx, steps, start);
   if (!r.ok && steps.some((s) => /camofox_stuck/.test(s.reason || ''))) {
-    camofoxStuck = true;
-    log('Camofox stuck and restart failed: skipping Camofox for the remaining URLs');
+    markCamofoxStuck('restart failed');
+  } else if (!r.ok && opts.escalate && !camofoxProbed && steps.some(isTimeoutStep)) {
+    // A timeout can be a slow site or a stuck browser: a test tab tells them apart (once per run).
+    camofoxProbed = true;
+    const p = await run(CAMOFOX, ['probe'], { timeout: 15000, env: CHILD_ENV });
+    if (p.data?.healthy !== true) markCamofoxStuck(`${new URL(url).host} timed out and a test tab did not open`);
   }
   return r;
 }
@@ -318,6 +346,7 @@ async function processCloak(urls, opts) {
   const conc = 2;
   const nav = Math.min(Math.floor(opts.timeout / 2), 30000);
   const args = [...urls, '--format', 'readability', '--wait', String(opts.wait), '--timeout', String(nav), '--concurrency', String(conc)];
+  if (opts.expr) args.push('--expr', opts.expr);
   if (opts.verbose) args.push('--verbose');
   const rounds = Math.ceil(urls.length / conc);
   log(`CloakBrowser: ${urls.length} URL(s)`);
@@ -341,12 +370,17 @@ async function processCloak(urls, opts) {
       step.reason = it?.error || globalReason;
       return { url, ok: false, content: null, chars: 0, reason: step.reason, source: 'cloak', steps: [step] };
     }
-    const poor = isPoorContent(it.content, opts.minChars);
+    const poor = opts.expr
+      ? (it.exprError ? `expression failed: ${it.exprError}`
+        : it.exprEmpty ? 'expression returned nothing: check the selector, or the element is not on the page (login, age gate, consent wall)'
+        : isErrorPage(it.content) ? 'error or challenge page detected via --expr' : null)
+      : isPoorContent(it.content, opts.minChars);
     step.ok = !poor;
     step.reason = poor;
     const r = { url, ok: !poor, content: it.content || null, chars: (it.content || '').length, title: it.title || '', source: 'cloak', steps: [step] };
     if (typeof it.httpStatus === 'number') r.httpStatus = it.httpStatus;
-    if (it.challenge) r.challenge = { ...it.challenge, resolved: !!it.challengeResolved };
+    // Only an unresolved challenge is reported: a passed one is no news.
+    if (it.challenge && !it.challengeResolved) r.challenge = { ...it.challenge, resolved: false };
     if (poor) r.reason = poor;
     return r;
   });
@@ -381,7 +415,7 @@ function output(obj) {
     const { blocked, ...rest } = r;
     return rest;
   });
-  process.stdout.write(JSON.stringify({ version: VERSION, ...obj, results: res, elapsedMs: Date.now() - overallStart }) + '\n');
+  process.stdout.write(JSON.stringify({ version: VERSION, ...obj, ...(warnings.length ? { warnings } : {}), results: res, elapsedMs: Date.now() - overallStart }) + '\n');
 }
 
 function setupSignalHandlers(opts) {
@@ -425,8 +459,13 @@ async function main() {
 
   // Storage cleanup and browser start once, before the per-URL commands.
   if (todo.length) {
-    const prep = await run(CAMOFOX, ['prepare'], { timeout: 90000 });
-    if (prep.failed) log(`camofox prepare: ${prep.reason}`);
+    // 45s: enough for a cold start or a browser restart; a stuck Camofox does not hold up the whole run.
+    const prep = await run(CAMOFOX, ['prepare'], { timeout: 45000 });
+    if (prep.failed) {
+      log(`camofox prepare: ${prep.reason}`);
+      // Camofox down or not opening tabs: every URL would wait for its own timeout.
+      if (opts.escalate) markCamofoxStuck(String(prep.reason).split('\n')[0].slice(0, 160));
+    }
   }
 
   if (opts.concurrency > 1) CHILD_ENV.CAMOFOX_NO_RECOVERY = '1';
