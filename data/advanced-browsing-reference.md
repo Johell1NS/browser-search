@@ -66,7 +66,7 @@ exec node <skill_dir>/scripts/camofox/camofox.mjs tab close <tabId>
 
 > **Crashed tab:** when Camofox answers `410 page_crashed` / `browser_restarted` (marked retryable by the server), the scripts open a new tab once before giving up.
 
-> **Env vars:** `CAMOFOX_URL` (default `http://localhost:9377`) when Camofox runs on another host or port; `CAMOFOX_CONTAINER` (default `camofox-browser`) is the container restarted when the browser cannot recover by itself (only when `CAMOFOX_URL` points to this machine); `CAMOFOX_ACCESS_KEY` when the Camofox server was started with it (sent as `Authorization: Bearer` on every request).
+> **Env vars:** `CAMOFOX_URL` (default `http://localhost:9377`) when Camofox runs on another host or port; `CAMOFOX_CONTAINER` (default `camofox-browser`) is the container started when it is stopped, or restarted when the server does not answer or the browser cannot recover by itself (only when `CAMOFOX_URL` points to this machine); `CAMOFOX_ACCESS_KEY` when the Camofox server was started with it (sent as `Authorization: Bearer` on every request).
 
 ### Docker setup
 
@@ -75,16 +75,17 @@ docker start camofox-browser
 
 docker run -d --name camofox-browser --restart unless-stopped \
   --ulimit core=0 \
+  --shm-size=2g \
   --log-opt max-size=10m --log-opt max-file=3 \
   -v camofox-data:/root/.camofox \
   -e CAMOFOX_CRASH_REPORT_ENABLED=false \
   -e MAX_OLD_SPACE_SIZE=512 \
   -p 127.0.0.1:9377:9377 \
   --env-file .env \
-  ghcr.io/jo-inc/camofox-browser:1.18.1
+  ghcr.io/jo-inc/camofox-browser:1.19.0
 ```
 
-Flag details (especially `--ulimit core=0`, which prevents core dumps from piling up) in `<skill_dir>/docker/setup.md`.
+Flag details (especially `--ulimit core=0`, which prevents core dumps from piling up, and `--shm-size=2g`, which prevents renderer crashes on heavy pages) in `<skill_dir>/docker/setup.md`.
 
 ---
 
