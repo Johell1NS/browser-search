@@ -4,10 +4,12 @@
 # =============================================================================
 #
 #  Verifies the status of browser-search components:
-#    - Docker accessibility
-#    - SearXNG container (health check)
-#    - Camofox container (health check)
+#    - Docker daemon (only when SearXNG or Camofox run on this machine)
+#    - SearXNG JSON API (SEARXNG_URL, base URL or .../search)
+#    - Camofox API (CAMOFOX_URL), including CAMOFOX_ACCESS_KEY authentication
 #    - CloakBrowser npm module
+#
+#  Exits with code 1 when a required component is not working.
 #
 #  USAGE:
 #    ./scripts/check.sh
@@ -20,8 +22,14 @@ SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 CAMOFOX_CONTAINER="${CAMOFOX_CONTAINER:-camofox-browser}"
 
 PASSED=true
-SEARXNG_URL="${SEARXNG_URL:-http://127.0.0.1:8080/search}"
+# Same normalization as searxng.mjs: accept a base URL or one ending in /search.
+SEARXNG_BASE="${SEARXNG_URL:-http://127.0.0.1:8080}"
+SEARXNG_BASE="${SEARXNG_BASE%/}"
+SEARXNG_BASE="${SEARXNG_BASE%/search}"
+SEARXNG_SEARCH="${SEARXNG_BASE}/search"
 CAMOFOX_URL="${CAMOFOX_URL:-http://127.0.0.1:9377}"
+CAMOFOX_URL="${CAMOFOX_URL%/}"
+CAMOFOX_ACCESS_KEY="${CAMOFOX_ACCESS_KEY:-}"
 
 # ── Colors ──
 RED='\033[0;31m'
@@ -42,12 +50,30 @@ docker_running_name() {
         | grep -E "$pattern" | head -1 || true
 }
 
-searxng_api_ok() {
-    curl -sf --max-time 10 "${SEARXNG_URL}?format=json&q=health" >/dev/null 2>&1
+# Host part of a URL (IPv6 keeps its brackets).
+url_host() {
+    echo "$1" | sed -E 's#^[a-zA-Z][a-zA-Z0-9+.-]*://([^/@]*@)?(\[[^]]*\]|[^:/]+).*#\2#'
 }
 
-camofox_api_ok() {
-    curl -sf --max-time 5 "${CAMOFOX_URL}/health" >/dev/null 2>&1
+is_local_url() {
+    case "$(url_host "$1")" in
+        localhost|127.*|0.0.0.0|"[::1]") return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Reads JSON on stdin and prints the value at a dotted path ("" when missing or not JSON).
+json_get() {
+    node -e '
+      let s = "";
+      process.stdin.on("data", (c) => (s += c)).on("end", () => {
+        try {
+          let v = JSON.parse(s);
+          for (const k of process.argv[1].split(".")) v = v == null ? undefined : v[k];
+          if (v !== undefined) console.log(Array.isArray(v) ? v.length : v);
+        } catch {}
+      });
+    ' "$1" 2>/dev/null || true
 }
 
 cloak_pkg_ok() {
@@ -86,55 +112,91 @@ echo "  $(date '+%Y-%m-%d %H:%M:%S')"
 echo "=================================================="
 echo ""
 
+# Docker is needed only for services running on this machine; external APIs are checked over HTTP.
+NEED_DOCKER=false
+if is_local_url "$SEARXNG_BASE" || is_local_url "$CAMOFOX_URL"; then NEED_DOCKER=true; fi
+DOCKER_OK=false
+
 echo "─── Docker ───"
-if docker --version >/dev/null 2>&1; then
+if docker info >/dev/null 2>&1; then
+    DOCKER_OK=true
     DOCKER_VER=$(docker --version 2>/dev/null | awk '{print $3}' | tr -d ',')
-    ok "Docker $DOCKER_VER"
+    ok "Docker ${DOCKER_VER:-?} (daemon running)"
+elif [ "$NEED_DOCKER" = false ]; then
+    info "Docker not checked: SearXNG and Camofox are external services"
+elif docker --version >/dev/null 2>&1; then
+    warn "Docker CLI installed but the daemon is not reachable (not running, or no permission)"
 else
-    fail "Docker not installed or not accessible"
-    warn "SearXNG and Camofox require Docker"
+    warn "Docker not installed or not in PATH"
 fi
 sep
 
+# Container lookups only make sense when the daemon answers.
+container_running() { [ "$DOCKER_OK" = true ] && docker_running_name "$1" || true; }
+container_exists() { [ "$DOCKER_OK" = true ] && docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qE "$1"; }
+
 echo "─── SearXNG ───"
-SEARXNG_NAME=$(docker_running_name 'searxng')
-if searxng_api_ok; then
-    HEALTH=$(curl -s --max-time 10 "${SEARXNG_URL}?format=json&q=health" 2>/dev/null || echo "")
-    RESULT_COUNT=$(echo "$HEALTH" | python3 -c "import sys,json; d=json.load(sys.stdin); print(len(d.get('results',[])))" 2>/dev/null || echo "?")
-    LABEL="${SEARXNG_URL}"
-    if [ -n "$SEARXNG_NAME" ]; then LABEL="$SEARXNG_NAME ($SEARXNG_URL)"; fi
-    ok "SearXNG running (${LABEL}, ${RESULT_COUNT} results in test query)"
-elif [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "${SEARXNG_URL}?format=json&q=health" 2>/dev/null)" = "403" ]; then
-    warn "SearXNG responds but JSON output is disabled (add 'json' to search.formats in settings.yml, see README)"
+SEARXNG_STATUS="not working"
+SEARXNG_NAME=$(container_running 'searxng')
+LABEL="${SEARXNG_BASE}"
+if [ -n "$SEARXNG_NAME" ]; then LABEL="$SEARXNG_NAME ($SEARXNG_BASE)"; fi
+SX_BODY_FILE=$(mktemp)
+SX_CODE=$(curl -s -o "$SX_BODY_FILE" -w '%{http_code}' --max-time 15 "${SEARXNG_SEARCH}?format=json&q=health" 2>/dev/null || true)
+SX_RESULTS=$(json_get results < "$SX_BODY_FILE")
+rm -f "$SX_BODY_FILE"
+if [ "$SX_CODE" = "200" ] && [ -n "$SX_RESULTS" ]; then
+    SEARXNG_STATUS="running"
+    ok "SearXNG running (${LABEL}, ${SX_RESULTS} results in test query)"
+elif [ "$SX_CODE" = "403" ]; then
+    fail "SearXNG responds but JSON output is disabled (add 'json' to search.formats in settings.yml, see README)"
+elif [ -n "$SX_CODE" ] && [ "$SX_CODE" != "000" ]; then
+    fail "SearXNG at ${SEARXNG_SEARCH} answered HTTP ${SX_CODE} without JSON results (check SEARXNG_URL)"
 elif [ -n "$SEARXNG_NAME" ]; then
-    warn "SearXNG container running ($SEARXNG_NAME) but API not responding at ${SEARXNG_URL}"
-elif docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qE 'searxng'; then
-    warn "SearXNG container exists but is not running"
+    fail "SearXNG container running ($SEARXNG_NAME) but API not responding at ${SEARXNG_SEARCH}"
+elif container_exists 'searxng'; then
+    fail "SearXNG container exists but is not running"
 else
-    warn "SearXNG container not found"
+    fail "SearXNG not reachable at ${SEARXNG_SEARCH}"
     info "To install: https://docs.searxng.org/admin/installation-docker.html"
     info "Bind locally: set SEARXNG_HOST=127.0.0.1 in searxng/.env"
+    info "Running elsewhere? Set SEARXNG_URL"
 fi
 sep
 
 echo "─── Camofox ───"
-CAMOFOX_NAME=$(docker_running_name 'camofox')
-if camofox_api_ok; then
-    HEALTH=$(curl -s --max-time 5 "${CAMOFOX_URL}/health" 2>/dev/null || echo "")
-    BROWSER_OK=$(echo "$HEALTH" | python3 -c "import sys,json; print(json.load(sys.stdin).get('browserConnected','?'))" 2>/dev/null || echo "?")
-    TAB_COUNT=$(echo "$HEALTH" | python3 -c "import sys,json; print(json.load(sys.stdin).get('activeTabs','?'))" 2>/dev/null || echo "?")
-    HEAP_MB=$(echo "$HEALTH" | python3 -c "import sys,json; print(json.load(sys.stdin).get('memory',{}).get('heapUsedMb','?'))" 2>/dev/null || echo "?")
-    LABEL="${CAMOFOX_URL}"
-    if [ -n "$CAMOFOX_NAME" ]; then LABEL="$CAMOFOX_NAME ($CAMOFOX_URL)"; fi
-    ok "Camofox running (${LABEL}, browserConnected: ${BROWSER_OK}, tabs: ${TAB_COUNT}, heap: ${HEAP_MB} MB)"
+CAMO_STATUS="not working"
+CAMOFOX_NAME=$(container_running 'camofox')
+LABEL="${CAMOFOX_URL}"
+if [ -n "$CAMOFOX_NAME" ]; then LABEL="$CAMOFOX_NAME ($CAMOFOX_URL)"; fi
+HEALTH=$(curl -sf --max-time 5 "${CAMOFOX_URL}/health" 2>/dev/null || true)
+if [ -n "$HEALTH" ]; then
+    BROWSER_OK=$(echo "$HEALTH" | json_get browserConnected)
+    TAB_COUNT=$(echo "$HEALTH" | json_get activeTabs)
+    HEAP_MB=$(echo "$HEALTH" | json_get memory.heapUsedMb)
+    # /health is never authenticated: probe a protected route to catch CAMOFOX_ACCESS_KEY problems.
+    AUTH_ARGS=()
+    if [ -n "$CAMOFOX_ACCESS_KEY" ]; then AUTH_ARGS=(-H "Authorization: Bearer ${CAMOFOX_ACCESS_KEY}"); fi
+    AUTH_CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 ${AUTH_ARGS[@]+"${AUTH_ARGS[@]}"} "${CAMOFOX_URL}/tabs?userId=check-sh" 2>/dev/null || true)
+    if [ "$AUTH_CODE" = "401" ] || [ "$AUTH_CODE" = "403" ]; then
+        if [ -n "$CAMOFOX_ACCESS_KEY" ]; then
+            fail "Camofox rejects CAMOFOX_ACCESS_KEY (HTTP ${AUTH_CODE}): the key does not match the server's"
+        else
+            fail "Camofox requires authentication (HTTP ${AUTH_CODE}): set CAMOFOX_ACCESS_KEY to the server's key"
+        fi
+    elif [ "$AUTH_CODE" != "200" ]; then
+        fail "Camofox /health answers but the API does not (GET /tabs → HTTP ${AUTH_CODE:-none})"
+    else
+        CAMO_STATUS="running"
+        ok "Camofox running (${LABEL}, browserConnected: ${BROWSER_OK:-?}, tabs: ${TAB_COUNT:-?}, heap: ${HEAP_MB:-?} MB)"
+    fi
 elif [ -n "$CAMOFOX_NAME" ]; then
-    warn "Camofox container running ($CAMOFOX_NAME) but API not responding at ${CAMOFOX_URL}"
-elif docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qE 'camofox'; then
-    warn "Camofox container exists but is not running"
+    fail "Camofox container running ($CAMOFOX_NAME) but API not responding at ${CAMOFOX_URL}"
+elif container_exists 'camofox'; then
+    fail "Camofox container exists but is not running"
 else
-    warn "Camofox container not found"
+    fail "Camofox not reachable at ${CAMOFOX_URL}"
     info "Image: ghcr.io/jo-inc/camofox-browser (recommended tag and flags: docker/setup.md)"
-    info "See docker/setup.md"
+    info "Running elsewhere? Set CAMOFOX_URL"
 fi
 sep
 
@@ -160,9 +222,6 @@ echo "  Summary"
 echo "=================================================="
 echo ""
 
-if searxng_api_ok; then SEARXNG_STATUS="running"; else SEARXNG_STATUS="stopped/missing"; fi
-if camofox_api_ok; then CAMO_STATUS="running"; else CAMO_STATUS="stopped/missing"; fi
-
 echo "  SearXNG:      ${SEARXNG_STATUS}"
 echo "  Camofox:      ${CAMO_STATUS}"
 echo "  CloakBrowser: $(cloak_version)"
@@ -171,6 +230,8 @@ echo ""
 if [ "$PASSED" = true ]; then
     echo -e "[${GREEN}OK${NC}] All checks passed — browser-search is ready."
 else
-    echo -e "[${YELLOW}⚠${NC}] Some checks failed — review messages above."
+    echo -e "[${RED}✗${NC}] Some checks failed — review messages above."
 fi
 echo "=================================================="
+
+if [ "$PASSED" != true ]; then exit 1; fi

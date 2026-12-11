@@ -153,6 +153,11 @@ async function ensureBrowser({ forceVerify = false } = {}) {
       } catch (startErr) {
         client.logStep(`client.start() fallito (${startErr.message}), fallback a docker restart...`);
       }
+      // Camofox remoto: niente docker restart, si passa al flow di (re)start qui sotto.
+      if (!client.IS_LOCAL) {
+        client.logStep(`Camofox remoto (${client.BASE_URL}): salto il riavvio del container`);
+        throw new Error("remote camofox");
+      }
       client.logStep("Recupero via client.start() non riuscito, riavvio container...");
       try {
         execSync(`docker restart ${CONTAINER}`, { stdio: "pipe", windowsHide: true });
@@ -224,8 +229,12 @@ async function recoverStuckBrowser() {
     try {
       await client.stop();
     } catch (err) {
-      client.logStep(`stop fallito (${err.message.slice(0, 80)}), provo docker restart...`);
-      try { execSync(`docker restart ${CONTAINER}`, { stdio: "pipe", windowsHide: true }); } catch {}
+      if (client.IS_LOCAL) {
+        client.logStep(`stop fallito (${err.message.slice(0, 80)}), provo docker restart...`);
+        try { execSync(`docker restart ${CONTAINER}`, { stdio: "pipe", windowsHide: true }); } catch {}
+      } else {
+        client.logStep(`stop fallito (${err.message.slice(0, 80)}), Camofox remoto: niente docker restart`);
+      }
     }
     await new Promise((r) => setTimeout(r, 2000));
     await ensureBrowser({ forceVerify: true });

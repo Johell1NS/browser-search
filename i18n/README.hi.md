@@ -263,7 +263,7 @@ search:
 | `SKILL.md` | पूर्ण स्किल: कमांड, एस्केलेशन, समस्या निवारण |
 | `scripts/cloak/cloak-fetch.mjs` | CloakBrowser CLI उपयोग और सभी विकल्प |
 | `scripts/setup.sh` | सिस्टम निर्भरताएँ |
-| `scripts/check.sh` | स्थापना के बाद सत्यापन |
+| `scripts/check.sh` | स्थापना के बाद सत्यापन (कोई घटक काम न करे तो कोड 1 के साथ बाहर निकलता है) |
 | `docker/setup.md` | Docker सेटअप टिप्स |
 
 **नोट:** `SKILL.md` **OpenCode** सिंटैक्स (`exec`, `node scripts`) के लिए लिखी गई है। यदि आपका एजेंट कोई अलग फ़ॉर्मेट (Claude Code, Cursor, आदि) का उपयोग करता है, तो इसे पढ़ें और स्किल का उपयोग करने से पहले कमांड को अपने एजेंट के सिंटैक्स में बदलें।
@@ -272,10 +272,12 @@ search:
 
 | वेरिएबल | किसके लिए आवश्यक | डिफ़ॉल्ट |
 |---|---|---|
+| `SEARXNG_URL` | किसी अन्य होस्ट या पोर्ट पर SearXNG (बेस URL या `.../search`) | `http://127.0.0.1:8080` |
 | `CAMOFOX_API_KEY` | Camofox में evaluate, session, cleanup | — |
 | `CAMOFOX_ADMIN_KEY` | Camofox stop एंडपॉइंट | — |
+| `CAMOFOX_ACCESS_KEY` | `CAMOFOX_ACCESS_KEY` के साथ शुरू किया गया Camofox (`/health` को छोड़कर हर रूट सुरक्षित करता है) | — |
 | `CAMOFOX_URL` | किसी अन्य होस्ट या पोर्ट पर Camofox | `http://localhost:9377` |
-| `CAMOFOX_CONTAINER` | रिकवरी के समय रीस्टार्ट होने वाला कंटेनर | `camofox-browser` |
+| `CAMOFOX_CONTAINER` | रिकवरी के समय रीस्टार्ट होने वाला कंटेनर (केवल स्थानीय Camofox) | `camofox-browser` |
 
 ## यह स्किल क्या नहीं करती
 

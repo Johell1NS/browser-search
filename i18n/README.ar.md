@@ -263,7 +263,7 @@ search:
 | `SKILL.md` | المهارة الكاملة: الأوامر، التصعيد، استكشاف الأخطاء |
 | `scripts/cloak/cloak-fetch.mjs` | استخدام واجهة CLI لـ CloakBrowser وجميع الخيارات |
 | `scripts/setup.sh` | تبعيات النظام |
-| `scripts/check.sh` | التحقق بعد التثبيت |
+| `scripts/check.sh` | التحقق بعد التثبيت (يخرج بالرمز 1 إذا كان أحد المكونات لا يعمل) |
 | `docker/setup.md` | نصائح إعداد Docker |
 
 **ملاحظة:** `SKILL.md` مكتوب بناء جملة **OpenCode** (`exec`، `node scripts`). إذا كان وكيلك يستخدم تنسيقاً مختلفاً (Claude Code، Cursor، إلخ)، اقرأه وحوّل الأوامر إلى بناء جملة وكيلك قبل استخدام المهارة.
@@ -272,10 +272,12 @@ search:
 
 | المتغير | مطلوب لـ | الافتراضي |
 |---|---|---|
+| `SEARXNG_URL` | SearXNG على مضيف أو منفذ آخر (عنوان URL الأساسي أو `.../search`) | `http://127.0.0.1:8080` |
 | `CAMOFOX_API_KEY` | evaluate، session، cleanup في Camofox | — |
 | `CAMOFOX_ADMIN_KEY` | نقطة إيقاف Camofox | — |
+| `CAMOFOX_ACCESS_KEY` | Camofox المُشغَّل مع `CAMOFOX_ACCESS_KEY` (يحمي كل المسارات عدا `/health`) | — |
 | `CAMOFOX_URL` | Camofox على مضيف أو منفذ آخر | `http://localhost:9377` |
-| `CAMOFOX_CONTAINER` | الحاوية التي يُعاد تشغيلها عند الاسترداد | `camofox-browser` |
+| `CAMOFOX_CONTAINER` | الحاوية التي يُعاد تشغيلها عند الاسترداد (لـ Camofox المحلي فقط) | `camofox-browser` |
 
 ## ما لا تفعله هذه المهارة
 

@@ -263,7 +263,7 @@ search:
 | `SKILL.md` | 전체 스킬: 명령어, 에스컬레이션, 문제 해결 |
 | `scripts/cloak/cloak-fetch.mjs` | CloakBrowser CLI 사용법 및 모든 옵션 |
 | `scripts/setup.sh` | 시스템 종속성 |
-| `scripts/check.sh` | 설치 후 검증 |
+| `scripts/check.sh` | 설치 후 검증 (구성 요소가 작동하지 않으면 종료 코드 1) |
 | `docker/setup.md` | Docker 설정 팁 |
 
 **참고:** `SKILL.md`는 **OpenCode** 구문(`exec`, `node scripts`)으로 작성되었습니다. 에이전트가 다른 형식(Claude Code, Cursor 등)을 사용하는 경우, 이를 읽고 스킬을 사용하기 전에 명령어를 에이전트 구문으로 변환하세요.
@@ -272,10 +272,12 @@ search:
 
 | 변수 | 필요한 경우 | 기본값 |
 |---|---|---|
+| `SEARXNG_URL` | 다른 호스트나 포트의 SearXNG (기본 URL 또는 `.../search`) | `http://127.0.0.1:8080` |
 | `CAMOFOX_API_KEY` | Camofox의 evaluate, session, cleanup | — |
 | `CAMOFOX_ADMIN_KEY` | Camofox stop 엔드포인트 | — |
+| `CAMOFOX_ACCESS_KEY` | `CAMOFOX_ACCESS_KEY`로 시작한 Camofox (`/health`를 제외한 모든 경로 보호) | — |
 | `CAMOFOX_URL` | 다른 호스트나 포트의 Camofox | `http://localhost:9377` |
-| `CAMOFOX_CONTAINER` | 복구 시 재시작되는 컨테이너 | `camofox-browser` |
+| `CAMOFOX_CONTAINER` | 복구 시 재시작되는 컨테이너 (로컬 Camofox만 해당) | `camofox-browser` |
 
 ## 이 스킬이 하지 않는 것
 
