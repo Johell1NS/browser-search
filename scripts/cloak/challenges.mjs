@@ -7,7 +7,9 @@ const RULES = [
     minScore: 10,
     rules: [
       { reason: 'cf-mitigated response header', pattern: /header:cf-mitigated=challenge/i, score: 10 },
-      { reason: 'Cloudflare challenge platform resource', pattern: /\/cdn-cgi\/challenge-platform/i, score: 10 },
+      // /cdn-cgi/challenge-platform/scripts/ (jsd, precursor) is a passive script Cloudflare also loads
+      // on normal pages, after a challenge has been passed: it is not a challenge.
+      { reason: 'Cloudflare challenge platform resource', pattern: /\/cdn-cgi\/challenge-platform\/(?!scripts\/)/i, score: 10 },
       { reason: 'Cloudflare challenge token marker', pattern: /cf_chl_/i, score: 10 },
       { reason: 'Cloudflare browser verification marker', pattern: /cf-browser-verification/i, score: 10 },
       { reason: 'Cloudflare challenge frame', pattern: /challenges\.cloudflare\.com\/cdn-cgi\/challenge-platform/i, score: 10 },

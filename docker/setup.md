@@ -34,6 +34,8 @@ docker start camofox-browser 2>/dev/null || docker run -d \
   ghcr.io/jo-inc/camofox-browser:1.19.0
 ```
 
+> **Windows / Git Bash:** prefix the command with `MSYS_NO_PATHCONV=1` (`MSYS_NO_PATHCONV=1 docker run -d ...`), otherwise `/tmp` and the other container paths are rewritten as Windows paths (e.g. `C:/Program Files/Git/tmp`) and Docker rejects them with `invalid mount path`. Not needed on Linux/macOS or in PowerShell.
+
 > Some kernels (e.g. Raspberry Pi OS with `cgroup_disable=memory`) have no memory cgroup: Docker then ignores `--memory` and warns "No memory limit support". That is harmless: the Camofox server also has an internal RSS threshold (1500 MB) that restarts the browser.
 
 ## Security Notes
@@ -60,6 +62,8 @@ docker tag ghcr.io/jo-inc/camofox-browser:<current-version> camofox-browser:<cur
 docker stop camofox-browser && docker rm camofox-browser
 # then run the docker run above again with the new tag (the camofox-data volume keeps the cookies)
 ```
+
+Before `docker rm`, make sure you still have the `.env` file used by `--env-file` (it holds `CAMOFOX_API_KEY` / `CAMOFOX_ADMIN_KEY`): once the container is removed it is the only copy of the keys. On Windows / Git Bash, run the new `docker run` with `MSYS_NO_PATHCONV=1` (see the note under the command above), otherwise Camofox stays down until the command is fixed.
 
 After the upgrade run `bash <skill_dir>/scripts/check.sh` and a test `smart-extract.mjs`. Crash diagnostics: `docker exec camofox-browser sh -c 'ls /app/core.* 2>/dev/null | wc -l'` must return `0`.
 

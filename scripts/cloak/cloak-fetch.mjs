@@ -57,6 +57,9 @@ Content:
                         Readability; falls back to text), markdown (needs
                         markitdown on PATH; falls back to text), html
   --max-chars <n>       Truncate output to n chars (default: 100000)
+  --expr "<js>"         Evaluate a JS expression on the loaded page and return its
+                        result as content (DOM element → its text, object → JSON;
+                        null/empty → content "" with exprEmpty: true). Overrides --format
 
 Interaction:
   --scroll              Scroll progressively to load lazy content
@@ -114,7 +117,7 @@ const STR_OPTS = {
   '--preset': 'preset', '--persistent': 'persistent',
 };
 const NUM_OPTS = { '--timeout': 'timeout', '--retry': 'retry', '--wait': 'wait', '--max-chars': 'maxChars', '--concurrency': 'concurrency' };
-const VALUE_FLAGS = new Set([...Object.keys(STR_OPTS), ...Object.keys(NUM_OPTS), '--format']);
+const VALUE_FLAGS = new Set([...Object.keys(STR_OPTS), ...Object.keys(NUM_OPTS), '--format', '--expr']);
 const FORMATS = ['text', 'readability', 'markdown', 'html'];
 
 function parseArgs() {
@@ -163,6 +166,8 @@ function parseArgs() {
       if (Number.isFinite(v) && v >= 0) opts[key] = v;
     }
   }
+  const ei = idx('--expr');
+  opts.expr = ei >= 0 ? args[ei + 1] : null;
   const fi = idx('--format');
   if (fi >= 0) {
     const v = args[fi + 1];
@@ -263,6 +268,22 @@ async function extractReadability(page) {
   try { return await page.evaluate(expr); } catch { return null; }
 }
 
+// --expr: same conversion as Camofox evaluate in smart-extract (element → text, object → JSON).
+// The expression is wrapped to convert DOM nodes in the page; if the wrap is not valid JS
+// (e.g. the expression has statements), it is evaluated as given.
+async function evalExpr(page, expr) {
+  const wrapped = `(() => { const __v = (${expr}\n); if (__v && typeof __v === 'object' && __v.nodeType === 1) return (__v.innerText || __v.textContent || '').trim(); if (__v && typeof __v === 'object' && typeof __v.length === 'number' && __v[0] && __v[0].nodeType === 1) return Array.from(__v, (n) => (n.innerText || n.textContent || '').trim()); return __v; })()`;
+  let v;
+  try { v = await page.evaluate(wrapped); } catch (e) {
+    if (!/SyntaxError/i.test(String(e?.message))) throw e;
+    v = await page.evaluate(expr);
+  }
+  if (v === undefined || v === null) return '';
+  if (typeof v === 'string') return v;
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+  try { return JSON.stringify(v); } catch { return String(v); }
+}
+
 async function pageText(page) {
   return page.evaluate(() => document.body?.innerText || '').catch(() => '');
 }
@@ -305,7 +326,11 @@ async function fetchInContext(context, url, opts, existingPage = null) {
 
     let content;
     let format = opts.format;
-    if (format === 'html') {
+    let exprError = null;
+    if (opts.expr) {
+      format = 'expr';
+      try { content = await evalExpr(page, opts.expr); } catch (e) { content = ''; exprError = String(e?.message || e).split('\n')[0]; }
+    } else if (format === 'html') {
       content = await page.content();
     } else if (format === 'markdown') {
       content = await runMarkitdown(await page.content());
@@ -333,6 +358,8 @@ async function fetchInContext(context, url, opts, existingPage = null) {
       chars: (content || '').length,
       challenge: challenge.detected ? { strategy: challenge.strategy } : null,
       challengeResolved: challenge.resolved,
+      ...(opts.expr && !String(content || '').trim() ? { exprEmpty: true } : {}),
+      ...(exprError ? { exprError } : {}),
       retries: 0,
       elapsedMs: Date.now() - start,
     };
