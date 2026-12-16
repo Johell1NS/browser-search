@@ -27,6 +27,9 @@ let _cloakMod = null;
 async function getCloak() {
   if (_cloakMod) return _cloakMod;
   try {
+    // No "Update available" notice: from 0.7 on cloakbrowser needs a license key on every launch,
+    // so following the notice would break the skill. CLOAKBROWSER_AUTO_UPDATE=true restores it.
+    if (process.env.CLOAKBROWSER_AUTO_UPDATE === undefined) process.env.CLOAKBROWSER_AUTO_UPDATE = 'false';
     _cloakMod = await import('cloakbrowser');
     return _cloakMod;
   } catch (e) {
@@ -264,7 +267,7 @@ async function extractReadability(page) {
   const expr =
     "try { if (window.trustedTypes && !trustedTypes.defaultPolicy) trustedTypes.createPolicy('default', { createHTML: (s) => s }); } catch (e) {}\n" +
     js +
-    ';(() => { const a = new Readability(document.cloneNode(true)).parse(); return a && a.textContent ? { title: a.title || null, text: a.textContent.replace(/\\n{3,}/g, "\\n\\n").trim() } : null; })()';
+    ';(() => { const a = new Readability(document.cloneNode(true)).parse(); return a && a.textContent ? { title: a.title || null, text: a.textContent.replace(/\\n{3,}/g, "\\n\\n").trim(), publishedTime: a.publishedTime || null, byline: a.byline || null } : null; })()';
   try { return await page.evaluate(expr); } catch { return null; }
 }
 
@@ -284,6 +287,9 @@ async function evalExpr(page, expr) {
   try { return JSON.stringify(v); } catch { return String(v); }
 }
 
+// Text a page must already show for a navigation timeout to be read as a partial load.
+const PARTIAL_MIN_CHARS = 200;
+
 async function pageText(page) {
   return page.evaluate(() => document.body?.innerText || '').catch(() => '');
 }
@@ -299,12 +305,32 @@ async function fetchInContext(context, url, opts, existingPage = null) {
   try {
     // domcontentloaded, then networkidle for at most 5s: many sites (analytics, websockets) never
     // reach networkidle, and waiting for it on goto() used to cost the whole timeout plus a reload.
-    const navResponse = await withTimeout(
-      page.goto(url, { waitUntil: 'domcontentloaded', timeout: opts.timeout }),
-      opts.timeout + 2000,
-      'navigation'
-    );
-    await page.waitForLoadState('networkidle', { timeout: Math.min(5000, opts.timeout) }).catch(() => {});
+    // The main document's response, kept in case goto() times out (it then returns nothing).
+    let docResponse = null;
+    const onResponse = (r) => {
+      try { if (r.request().isNavigationRequest() && r.frame() === page.mainFrame()) docResponse = r; } catch {}
+    };
+    page.on('response', onResponse);
+    let navResponse;
+    let partialLoad = false;
+    try {
+      navResponse = await withTimeout(
+        page.goto(url, { waitUntil: 'domcontentloaded', timeout: opts.timeout }),
+        opts.timeout + 2000,
+        'navigation'
+      );
+    } catch (err) {
+      // Heavy pages can show their whole text long before "domcontentloaded" fires (a slow
+      // deferred script holds it): when the page already has text, read it instead of failing.
+      if (!/timeout|timed out/i.test(String(err?.message || err))) throw err;
+      const loaded = await withTimeout(pageText(page), 5000, 'text').catch(() => '');
+      if (loaded.trim().length < PARTIAL_MIN_CHARS) throw err;
+      partialLoad = true;
+      navResponse = docResponse;
+    } finally {
+      page.off('response', onResponse);
+    }
+    if (!partialLoad) await page.waitForLoadState('networkidle', { timeout: Math.min(5000, opts.timeout) }).catch(() => {});
 
     const challenge = await waitForChallenge(page, 20000, navResponse);
 
@@ -327,6 +353,7 @@ async function fetchInContext(context, url, opts, existingPage = null) {
     let content;
     let format = opts.format;
     let exprError = null;
+    const meta = {};
     if (opts.expr) {
       format = 'expr';
       try { content = await evalExpr(page, opts.expr); } catch (e) { content = ''; exprError = String(e?.message || e).split('\n')[0]; }
@@ -337,6 +364,9 @@ async function fetchInContext(context, url, opts, existingPage = null) {
       if (content === null) { content = await pageText(page); format = 'text'; }
     } else if (format === 'readability') {
       const art = await extractReadability(page);
+      // Page metadata (meta tags, JSON-LD): kept even when the plain text is used instead.
+      if (art?.publishedTime) meta.publishedTime = art.publishedTime;
+      if (art?.byline) meta.byline = art.byline;
       const text = await pageText(page);
       // Readability that kept less than a quarter of a short page usually picked the wrong block.
       if (art?.text && (art.text.length >= 1000 || art.text.length * 4 >= text.length)) {
@@ -360,6 +390,8 @@ async function fetchInContext(context, url, opts, existingPage = null) {
       challengeResolved: challenge.resolved,
       ...(opts.expr && !String(content || '').trim() ? { exprEmpty: true } : {}),
       ...(exprError ? { exprError } : {}),
+      ...meta,
+      ...(partialLoad ? { partialLoad: true } : {}),
       retries: 0,
       elapsedMs: Date.now() - start,
     };

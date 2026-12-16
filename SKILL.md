@@ -68,18 +68,26 @@ exec node <skill_dir>/scripts/searxng/searxng.mjs search \
   --query "<q2>" --lang it \
   --query "<q3>"
 
+# Flags before the first --query apply to every query (a query's own flags override them)
+exec node <skill_dir>/scripts/searxng/searxng.mjs search --lang it --query "<q1>" --query "<q2>"
+
 # Health check
 exec node <skill_dir>/scripts/searxng/searxng.mjs health
 ```
 
 All flags are optional.
 
-**Output:** compact JSON with the **top 20 results** of each query, sorted by score (`result_count` is the total SearXNG found; use `--limit <n>` for more, `--limit 0` for all). Each result has `title`, `url`, `snippet`, `engine`, `category` and `publishedDate` (null if the engine gives no date). Extra fields appear only when present: `engines` (several engines agree, a good sign), `img_src` for images (the real image URL; `url` is the page), `length`/`iframe_src`/`thumbnail` for videos. At the top level you may also get `suggestions` and `corrections` (rephrase the query), `answers`/`infoboxes` (direct answers) and **`unresponsive_engines`**: engines that failed (CAPTCHA, access denied, timeout). When it lists major engines the results are partial: retry later, or restrict with `--engines` to ones that answer. When every result comes from a single engine, a **`warning`** says so: the results are not cross-checked between engines, so run more queries with different wording (and, for important facts, confirm them on the pages themselves).
+**Output:** compact JSON with the **top 20 results** of each query, sorted by score (`result_count` is the total SearXNG found; use `--limit <n>` for more, `--limit 0` for all). Each result has `title`, `url`, `snippet`, `engine`, `category` and `publishedDate` (null if the engine gives no date). Extra fields appear only when present: `engines` (several engines agree, a good sign), `img_src` for images (the real image URL; `url` is the page), `length`/`iframe_src`/`thumbnail` for videos. At the top level you may also get `suggestions` and `corrections` (rephrase the query), `answers`/`infoboxes` (direct answers) and **`unresponsive_engines`**: engines that failed (CAPTCHA, access denied, timeout). When it lists major engines the results are partial: retry later, or restrict with `--engines` to ones that answer. With **no results** and failing engines, `warning` says so and suggests engines that are still answering. When every result comes from a single engine, a **`warning`** says so: the results are not cross-checked between engines, so run more queries with different wording (and, for important facts, confirm them on the pages themselves).
 With several `--query`, a URL already returned by an earlier query is removed from the later ones (`duplicates_removed` tells how many), so every URL in the output is new.
 By default, SearXNG searches **all enabled engines**.  
 Use `--engines` only when you need to restrict to specific engines, e.g. `--engines google,wikipedia`.
 
-**Rate-limit:** when you need several searches, group them into a single command with `--query` — each query can have its own flags. The script runs them in series with a 3s gap between queries so the burst doesn't look like a bot. Never launch multiple separate `search` commands in rapid succession.
+**Rate-limit:** when you need several searches, group them into a single command with `--query` — each query can have its own flags. The script runs them in series with a 3s gap between queries so the burst doesn't look like a bot. Never launch multiple separate `search` commands in rapid succession. Keep each command to about 5 queries.
+
+**Engines suspended:** when `unresponsive_engines` shows `Suspended` (after a CAPTCHA or "too many requests"), SearXNG keeps those engines off for minutes to hours, and every new query makes it worse. Then:
+1. Retry **once** with the engines the `warning` suggests (`--engines "<list>"`), with shorter wording if the query is long.
+2. If that gives nothing useful either, stop searching for a while: read with `smart-extract.mjs` the URLs you already have, and follow the links inside them to new sources.
+3. Do not read search engine result pages (`bing.com/search`, `google.com/search`, ...) with `smart-extract.mjs` as a substitute: they block bots and change their markup, so the results are unreliable.
 
 **Language strategy:**
 
@@ -119,9 +127,15 @@ exec node <skill_dir>/scripts/smart-extract.mjs "<url1>" "<url2>" --max-chars 20
 
 # Extract a specific piece of data (only after reading the page)
 exec node <skill_dir>/scripts/smart-extract.mjs "https://example.com" --expr "document.querySelector('h1')?.textContent"
+
+# Links of a page (the extracted text never contains them)
+exec node <skill_dir>/scripts/smart-extract.mjs "https://example.com" --expr "[...document.querySelectorAll('main a, article a')].map(a => ({text: a.innerText.trim(), href: a.href}))"
+
+# A list of posts with their dates (list pages often lose the dates in the extracted text)
+exec node <skill_dir>/scripts/smart-extract.mjs "https://example.com/blog" --expr "[...document.querySelectorAll('article')].map(a => ({title: a.querySelector('h2, h3')?.innerText, date: a.querySelector('time')?.getAttribute('datetime'), href: a.querySelector('a')?.href}))"
 ```
 
-**Workflow:** always read the page first (no `--expr`): you cannot know which selector to use before seeing the content. Use `--expr` only when you need a specific value from a page you have already read. With `--expr`, a URL is sent to CloakBrowser only if it looks blocked; an empty result on a loaded page means the selector is wrong, so fix the expression.
+**Workflow:** always read the page first (no `--expr`): you cannot know which selector to use before seeing the content. Use `--expr` only when you need a specific value from a page you have already read, its links, or the dates of a list of posts. If the content is only a cookie or consent banner, read the main block with `--expr` (e.g. `document.querySelector('main, article')`). With `--expr`, a URL is sent to CloakBrowser only if it looks blocked; an empty result on a loaded page means the selector is wrong, so fix the expression.
 
 **Options:**
 - `--expr "<js>"` — evaluate a JS expression on the page (DOM element → its text, object → JSON)
@@ -130,12 +144,12 @@ exec node <skill_dir>/scripts/smart-extract.mjs "https://example.com" --expr "do
 - `--no-escalate` — Camofox only, no CloakBrowser retry
 - `--fallback` — CloakBrowser only, for URLs that keep failing on Camofox
 - `--wait <ms>` — max extra wait for JS rendering in CloakBrowser (default: 2000)
-- `--timeout <ms>` — per-URL budget (default: 60000)
+- `--timeout <ms>` — per-URL budget (default: 60000); CloakBrowser gets half of it to load each page, so raise it for very slow sites
 - `--verbose` — diagnostic logs on stderr
 
 **Duration:** about 3–15 s per URL on Camofox, plus CloakBrowser for the URLs it retries; a URL that hangs costs up to 45 s. Before the first URL, `smart-extract.mjs` checks that Camofox really opens a tab (restarting its browser if not): if Camofox does not respond, or a URL times out and the check then fails, all the remaining URLs go straight to CloakBrowser, and `warnings` says so. If your shell tool has a time limit (e.g. 120 s), raise it to the maximum (10 minutes) for `smart-extract.mjs`, or pass at most 4 URLs per call.
 
-**Output:** JSON on stdout with `version`, `mode` (`camofox`: Camofox only; `full-auto`: `escalated` URLs were retried with CloakBrowser; `fallback`), and `results[]` in the order given, one entry per URL with `ok`, `content`, `chars`, `title`, `source` (`camofox-readability`, `camofox-snapshot`, `camofox-render-text`, `camofox-evaluate`, `camofox-tab`, `cloak`), `steps` and, when known, `httpStatus`. A failed URL has `ok: false` and a `reason`; `challenge` (with `resolved: false`) appears only when CloakBrowser met an anti-bot challenge it could not pass: if the same result has `ok: true`, the content was read anyway, so check that it is the real page. A `warning` means HTTP 400 or higher: check the content before trusting it. A top-level `warnings` reports problems with the tools themselves (e.g. Camofox not responding).
+**Output:** JSON on stdout with `version`, `mode` (`camofox`: Camofox only; `full-auto`: `escalated` URLs were retried with CloakBrowser; `fallback`), and `results[]` in the order given, one entry per URL with `ok`, `content`, `chars`, `title`, `source` (`camofox-readability`, `camofox-snapshot`, `camofox-render-text`, `camofox-evaluate`, `camofox-tab`, `cloak`), `steps` and, when known, `httpStatus`, `publishedTime` and `byline` (date and author from the page metadata: on home and list pages they may belong to one article only). `partialLoad: true` means CloakBrowser read the page before it finished loading (it was still loading at the timeout but already showed its text): check the content is complete. A failed URL has `ok: false` and a `reason`; `challenge` (with `resolved: false`) appears only when CloakBrowser met an anti-bot challenge it could not pass: if the same result has `ok: true`, the content was read anyway, so check that it is the real page. A `warning` means HTTP 400 or higher: check the content before trusting it. A top-level `warnings` reports problems with the tools themselves (e.g. Camofox not responding).
 
 With `--expr`, a URL sent to CloakBrowser runs the same expression there. An expression that returns nothing gives `ok: false` with a reason, never the page text: the selector is wrong, or the element is not on the page (it may need a login, an age check or a consent click, which only `camofox.mjs tab` commands can do).
 
@@ -163,5 +177,7 @@ See `<skill_dir>/data/advanced-browsing-reference.md` for the full command refer
 ## Technical reference — Prerequisites & Docker containers
 
 **CloakBrowser prerequisite:** after `npx skills add` you must run `npm install` inside the skill directory (`<skill_dir>`) and `node -e "import('cloakbrowser').then(c=>c.ensureBinary())"` — otherwise `cloak-fetch.mjs` and the CloakBrowser retry of `smart-extract.mjs` will fail with `ERR_MODULE_NOT_FOUND: Cannot find package 'cloakbrowser'`. Verify with `bash <skill_dir>/scripts/check.sh` (checks `cloakbrowser npm package installed`) or `bash <skill_dir>/scripts/setup.sh`.
+
+**Never upgrade `cloakbrowser` past 0.6** (`npm install cloakbrowser@latest` or similar), even if a message suggests it: from 0.7 on every launch needs a license key, and the free one allows a single session at a time. The skill uses the 0.6 version, which needs no key.
 
 Initial setup and diagnostics for SearXNG and Camofox. See `<skill_dir>/docker/setup.md` when needed.

@@ -149,6 +149,16 @@ function docker(args) {
   return execSync(`docker ${args}`, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true }).toString().trim();
 }
 
+// docker start/restart failed because the host port is taken: say what to check on each system.
+function portHint(msg) {
+  if (!/ports are not available|port is already allocated|address already in use|bind:/i.test(msg)) return "";
+  const port = new URL(client.BASE_URL).port || "9377";
+  const hint = process.platform === "win32"
+    ? ` Port ${port} is held by another process or reserved by Windows (Hyper-V/WinNAT): check 'netsh interface ipv4 show excludedportrange protocol=tcp'; if ${port} is in a range, run 'net stop winnat' then 'net start winnat' as administrator, or recreate the container on another port and set CAMOFOX_URL.`
+    : ` Port ${port} is held by another process (check with '${process.platform === "darwin" ? `lsof -i :${port}` : `ss -ltnp | grep ${port}`}'): stop it, or recreate the container on another port and set CAMOFOX_URL.`;
+  return " —" + hint;
+}
+
 // Server not reachable (connection refused, network error): for a local Camofox, start the
 // container when it is stopped, or restart it when it is running but does not answer.
 // Remote Camofox and parallel processes (CAMOFOX_NO_RECOVERY) only get a clear error.
@@ -173,7 +183,8 @@ async function ensureServerReachable() {
       docker(`restart ${CONTAINER}`);
     }
   } catch (err) {
-    throw new Error(`Camofox not reachable and container ${CONTAINER} could not be started: ${String(err.message || err).slice(0, 120)}`);
+    const msg = (String(err.stderr || "").trim() || String(err.message || err)).replace(/\s+/g, " ").trim();
+    throw new Error(`Camofox not reachable and container ${CONTAINER} could not be started: ${msg.slice(0, 400)}${portHint(msg)}`);
   }
   if (!(await waitForServer(45_000))) throw new Error(`Camofox container ${CONTAINER} started but the server does not answer at ${client.BASE_URL}`);
   client.logStep("Camofox server reachable again");
@@ -404,7 +415,7 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
             }
           }
           if (parsed?.text) {
-            readabilityResult = { title: parsed.title, text: parsed.text, excerpt: parsed.excerpt, length: parsed.length };
+            readabilityResult = { title: parsed.title, text: parsed.text, excerpt: parsed.excerpt, length: parsed.length, publishedTime: parsed.publishedTime || null, byline: parsed.byline || null };
             break;
           }
           if (attempt < maxAttempts) {

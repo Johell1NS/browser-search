@@ -36,7 +36,9 @@ OPTIONS:
                         CloakBrowser always loads up to 2 pages at once.
   --no-escalate         Do not retry failed URLs with CloakBrowser.
   --wait <ms>           Max extra wait for JS rendering in CloakBrowser (default: 2000).
-  --timeout <ms>        Per-URL timeout budget (default: 60000).
+  --timeout <ms>        Per-URL timeout budget (default: 60000). CloakBrowser gets half
+                        of it to load each page; a page still loading by then is read
+                        anyway if it already shows text ("partialLoad": true).
   --verbose             Diagnostic logs on stderr.
 
 BEHAVIOR:
@@ -207,6 +209,14 @@ function httpStatusOf(data) {
   return typeof v === 'number' ? v : null;
 }
 
+// Publication date and author from the page metadata (meta tags, JSON-LD), when it has them.
+function pageMeta(m) {
+  const out = {};
+  if (m?.publishedTime) out.publishedTime = m.publishedTime;
+  if (m?.byline) out.byline = m.byline;
+  return out;
+}
+
 function snapshotText(s) {
   if (!s) return null;
   return typeof s === 'string' ? s : (s.text || s.snapshot || JSON.stringify(s));
@@ -292,10 +302,11 @@ async function camofoxRead(url, opts, ctx, steps, start) {
   if (rendered) candidates.push({ source: 'camofox-render-text', content: rendered });
 
   const title = candidates[0]?.title || '';
+  const meta = pageMeta(item?.readability);
   let reason = s1.reason || item?.error || 'no content';
   for (const c of candidates) {
     const poor = isPoorContent(c.content, opts.minChars);
-    if (!poor) return finish(url, steps, start, ctx, { ok: true, content: c.content, chars: c.content.length, title, source: c.source });
+    if (!poor) return finish(url, steps, start, ctx, { ok: true, content: c.content, chars: c.content.length, title, ...meta, source: c.source });
     reason = poor;
   }
   const best = candidates.sort((a, b) => b.content.length - a.content.length)[0] || null;
@@ -344,7 +355,8 @@ function cloakStderrError(stderr) {
 // All URLs in one cloak-fetch process: one browser launch, a fresh context per URL.
 async function processCloak(urls, opts) {
   const conc = 2;
-  const nav = Math.min(Math.floor(opts.timeout / 2), 30000);
+  // Half the per-URL budget: --timeout raises it for slow pages (default 60000 → 30 s).
+  const nav = Math.floor(opts.timeout / 2);
   const args = [...urls, '--format', 'readability', '--wait', String(opts.wait), '--timeout', String(nav), '--concurrency', String(conc)];
   if (opts.expr) args.push('--expr', opts.expr);
   if (opts.verbose) args.push('--verbose');
@@ -379,6 +391,9 @@ async function processCloak(urls, opts) {
     step.reason = poor;
     const r = { url, ok: !poor, content: it.content || null, chars: (it.content || '').length, title: it.title || '', source: 'cloak', steps: [step] };
     if (typeof it.httpStatus === 'number') r.httpStatus = it.httpStatus;
+    Object.assign(r, pageMeta(it));
+    // The page never finished loading: what it showed by then was read.
+    if (it.partialLoad) r.partialLoad = true;
     // Only an unresolved challenge is reported: a passed one is no news.
     if (it.challenge && !it.challengeResolved) r.challenge = { ...it.challenge, resolved: false };
     if (poor) r.reason = poor;
@@ -464,7 +479,8 @@ async function main() {
     if (prep.failed) {
       log(`camofox prepare: ${prep.reason}`);
       // Camofox down or not opening tabs: every URL would wait for its own timeout.
-      if (opts.escalate) markCamofoxStuck(String(prep.reason).split('\n')[0].slice(0, 160));
+      // The reason can carry a hint on how to fix it (e.g. a busy port): keep it whole.
+      if (opts.escalate) markCamofoxStuck(String(prep.reason).split('\n')[0].slice(0, 600));
     }
   }
 

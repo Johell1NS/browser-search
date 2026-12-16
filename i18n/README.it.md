@@ -156,7 +156,7 @@ node scripts/cloak/cloak-fetch.mjs "https://protected-site.com" --proxy socks5:/
 node scripts/cloak/cloak-fetch.mjs "https://example.com" --format markdown
 ```
 
-> **Nota sulle versioni:** browser-search fissa CloakBrowser `^0.6.3` e Playwright Core `1.64.1`. CloakBrowser 0.6 richiede Node.js 20.19+ oppure 22.12+. La skill usa il binario gratuito di CloakBrowser (Chromium 146; 145 su macOS), che non richiede alcuna chiave di licenza; gli aggiornamenti del wrapper (supporto Linux arm64, download del binario più sicuro, fingerprint stabile per ogni profilo persistente, azioni humanize più affidabili) valgono anche per esso. Una chiave gratuita (login GitHub con `cloakbrowser login`) sblocca il binario più recente con una sola sessione concorrente; la skill non la usa e non la richiede.
+> **Nota sulle versioni:** browser-search fissa CloakBrowser `^0.6.3` e Playwright Core `1.64.1`. CloakBrowser 0.6 richiede Node.js 20.19+ oppure 22.12+. La skill usa il binario gratuito di CloakBrowser (Chromium 146; 145 su macOS), che non richiede alcuna chiave di licenza; gli aggiornamenti del wrapper (supporto Linux arm64, download del binario più sicuro, fingerprint stabile per ogni profilo persistente, azioni humanize più affidabili) valgono anche per esso. Non aggiornare CloakBrowser oltre la 0.6: dalla 0.7 ogni avvio richiede una chiave di licenza (quella gratuita, ottenuta via email, consente una sola sessione concorrente; per averne di più serve un piano Pro a pagamento). Per questo la skill nasconde l'avviso "Update available" di CloakBrowser, e `scripts/check.sh` segnala se è installata una versione più recente.
 
 ## Perché sia Camofox che CloakBrowser?
 

@@ -156,7 +156,7 @@ node scripts/cloak/cloak-fetch.mjs "https://protected-site.com" --proxy socks5:/
 node scripts/cloak/cloak-fetch.mjs "https://example.com" --format markdown
 ```
 
-> **संस्करण नोट:** browser-search CloakBrowser `^0.6.3` और Playwright Core `1.64.1` को पिन करता है। CloakBrowser 0.6 के लिए Node.js 20.19+ या 22.12+ चाहिए। यह skill CloakBrowser की मुफ़्त बाइनरी (Chromium 146; macOS पर 145) इस्तेमाल करती है, जिसे लाइसेंस कुंजी की आवश्यकता नहीं है; wrapper के अपडेट (Linux arm64 समर्थन, अधिक सुरक्षित बाइनरी डाउनलोड, हर स्थायी प्रोफ़ाइल के लिए स्थिर fingerprint, अधिक भरोसेमंद humanize क्रियाएँ) इस पर भी लागू होते हैं। एक मुफ़्त कुंजी (`cloakbrowser login` से GitHub साइन-इन) एक समवर्ती सत्र के साथ नवीनतम बाइनरी खोलती है; skill न इसे इस्तेमाल करती है और न इसकी माँग करती है।
+> **संस्करण नोट:** browser-search CloakBrowser `^0.6.3` और Playwright Core `1.64.1` को पिन करता है। CloakBrowser 0.6 के लिए Node.js 20.19+ या 22.12+ चाहिए। यह skill CloakBrowser की मुफ़्त बाइनरी (Chromium 146; macOS पर 145) इस्तेमाल करती है, जिसे लाइसेंस कुंजी की आवश्यकता नहीं है; wrapper के अपडेट (Linux arm64 समर्थन, अधिक सुरक्षित बाइनरी डाउनलोड, हर स्थायी प्रोफ़ाइल के लिए स्थिर fingerprint, अधिक भरोसेमंद humanize क्रियाएँ) इस पर भी लागू होते हैं। CloakBrowser को 0.6 से आगे अपडेट न करें: 0.7 से हर लॉन्च के लिए लाइसेंस कुंजी चाहिए (ईमेल से मिलने वाली मुफ़्त कुंजी केवल एक समवर्ती सत्र देती है; अधिक सत्रों के लिए सशुल्क Pro प्लान चाहिए)। इसी कारण skill CloakBrowser की "Update available" सूचना छिपाती है, और नया संस्करण इंस्टॉल होने पर `scripts/check.sh` चेतावनी देता है।
 
 ## Camofox और CloakBrowser दोनों क्यों?
 

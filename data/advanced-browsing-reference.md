@@ -122,7 +122,7 @@ exec node <skill_dir>/scripts/cloak/cloak-fetch.mjs "https://example.com" --form
 exec node <skill_dir>/scripts/cloak/cloak-fetch.mjs "https://example.com" --format markdown
 ```
 
-Every result has `httpStatus`, `challenge` (anti-bot system detected, or null) and `challengeResolved`.
+Every result has `httpStatus`, `challenge` (anti-bot system detected, or null) and `challengeResolved`. With `--format readability`, `publishedTime` and `byline` come from the page metadata when it has them.
 
 ```bash
 # Evaluate a JS expression on the loaded page (DOM element → its text, object → JSON)
@@ -133,7 +133,7 @@ With `--expr` the content is the expression's result (`format: "expr"`); `exprEm
 
 ### Timing
 
-Navigation waits for `domcontentloaded`, then for network idle at most 5s; `--wait <ms>` (default 1000) is the maximum extra time for the page text to settle and ends earlier on static pages. A detected challenge is given up to 20s to resolve.
+Navigation waits for `domcontentloaded` (up to `--timeout`), then for network idle at most 5s. Some heavy pages show their whole text long before `domcontentloaded` fires: when the timeout expires and the page already has text, it is read anyway and the result has `partialLoad: true`. `--wait <ms>` (default 1000) is the maximum extra time for the page text to settle and ends earlier on static pages. A detected challenge is given up to 20s to resolve.
 
 ### Lazy loading (scroll)
 

@@ -14,8 +14,9 @@ function usage() {
 
 Subcomandi:
   search <query> [flags]     Esegue una ricerca
-  search --query <q> [flags] [--query <q2> [flags] ...]
-                             Esegue piu ricerche in serie (3s di distanza)
+  search [flags] --query <q> [flags] [--query <q2> [flags] ...]
+                             Esegue piu ricerche in serie (3s di distanza);
+                             i flag prima del primo --query valgono per tutte
   health                     Health check del container
 
 Flags per "search":
@@ -88,26 +89,23 @@ const FLAG_ALIASES = {
   "--limit": "--limit",
 };
 
+// Flags before the first --query apply to every query; a query's own flags override them.
 function parseQueryGroups(args) {
   const groups = [];
+  const shared = {};
   let current = null;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === "--query") {
       i++;
       if (i >= args.length) fail(`${arg} requires a value`);
-      current = { query: args[i], flags: {} };
+      current = { query: args[i], flags: { ...shared } };
       groups.push(current);
     } else if (arg in FLAG_ALIASES) {
-      if (!current) {
-        fail(
-          `Flag ${arg} must follow a --query. Usage: searxng.mjs search --query "<q>" [flags] --query "<q2>" ...`
-        );
-      }
       const key = FLAG_ALIASES[arg].replace(/^--/, "").replace(/-/g, "_");
       i++;
       if (i >= args.length) fail(`Flag ${FLAG_ALIASES[arg]} requires a value`);
-      current.flags[key] = args[i];
+      (current ? current.flags : shared)[key] = args[i];
     } else {
       fail(`Unknown flag: ${arg}`);
     }
@@ -199,6 +197,8 @@ async function searchOne(query, flags) {
   for (const r of data.results || []) for (const e of (r.engines?.length ? r.engines : [r.engine])) if (e) answered.add(e);
   if (answered.size === 1 && unresponsive.length && !flags.engines) {
     out.warning = `all results come from one engine (${[...answered][0]}): the others failed (see unresponsive_engines). Cross-check with other queries, retry later, or try --engines with other engines enabled on the instance.`;
+  } else if (!out.results.length && unresponsive.length) {
+    out.warning = await noResultsWarning(unresponsive, flags);
   }
   if (data.suggestions?.length) out.suggestions = data.suggestions;
   if (data.corrections?.length) out.corrections = data.corrections;
@@ -213,6 +213,50 @@ async function searchOne(query, flags) {
   }));
   if (infoboxes.length) out.infoboxes = infoboxes;
   return out;
+}
+
+// No results and some engines failed: the query may be fine, the engines are not answering.
+// SearXNG suspends an engine after a CAPTCHA or "too many requests" (from minutes to a day,
+// search.suspended_times in settings.yml): more queries in a row only extend the block.
+async function noResultsWarning(unresponsive, flags) {
+  const failed = new Set(unresponsive.map((u) => u.engine));
+  const suspended = unresponsive.some((u) => /suspended/i.test(u.reason || ""));
+  let msg = `no results, and ${failed.size} engine(s) failed (see unresponsive_engines)`;
+  msg += suspended
+    ? ": SearXNG suspended them after CAPTCHAs or too many requests, and they stay suspended for minutes to hours, so more queries now will not help."
+    : ": the failure may be temporary.";
+  const others = await otherEngines(failed, flags.categories || "general");
+  if (others.length) {
+    msg += flags.engines
+      ? ` Retry without --engines, or with others, e.g. --engines "${others.slice(0, 5).join(",")}".`
+      : ` Retry once with engines that did not fail, e.g. --engines "${others.slice(0, 5).join(",")}", or wait a few minutes; if the query is long, also try shorter wording.`;
+  } else {
+    msg += " Wait a few minutes before retrying; meanwhile work with the pages you already have.";
+  }
+  return msg;
+}
+
+// Engines enabled on the instance for these categories, minus the ones that just failed
+// (GET /config; empty if the instance does not expose it).
+// Reference and utility engines are left out of the suggestion: they rarely answer a web query.
+const NON_SEARCH_ENGINES = /currency|lingva|mozhi|translat|dictzone|wolframalpha|^wiki|openlibrary|wiby/i;
+// Full web indexes first.
+const WEB_ENGINES = ["google", "bing", "startpage", "google cse", "mojeek", "yandex", "seznam", "presearch", "brave", "duckduckgo", "qwant", "yahoo"];
+const webRank = (n) => (WEB_ENGINES.includes(n) ? WEB_ENGINES.indexOf(n) : WEB_ENGINES.length);
+async function otherEngines(failed, categories) {
+  try {
+    const res = await fetch(`${SEARXNG_BASE}/config`, { signal: AbortSignal.timeout(5000) });
+    if (!res.ok) return [];
+    const cfg = await res.json();
+    const cats = categories.split(",").map((c) => c.trim());
+    return (cfg.engines || [])
+      .filter((e) => e.enabled && !failed.has(e.name) && !NON_SEARCH_ENGINES.test(e.name))
+      .filter((e) => (e.categories || []).some((c) => cats.includes(c)))
+      .map((e) => e.name)
+      .sort((a, b) => webRank(a) - webRank(b));
+  } catch {
+    return [];
+  }
 }
 
 // Keeps the original keys and adds the ones SearXNG fills per result type.

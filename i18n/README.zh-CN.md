@@ -156,7 +156,7 @@ node scripts/cloak/cloak-fetch.mjs "https://protected-site.com" --proxy socks5:/
 node scripts/cloak/cloak-fetch.mjs "https://example.com" --format markdown
 ```
 
-> **版本说明：** browser-search 固定使用 CloakBrowser `^0.6.3` 和 Playwright Core `1.64.1`。CloakBrowser 0.6 需要 Node.js 20.19+ 或 22.12+。本 skill 使用 CloakBrowser 的免费二进制文件（Chromium 146; macOS 上为 145），无需许可证密钥；封装层的更新（Linux arm64 支持、更安全的二进制下载、每个持久化配置文件的稳定指纹、更可靠的拟人化操作）同样适用。免费密钥（通过 `cloakbrowser login` 使用 GitHub 登录）可解锁最新的二进制文件，但仅限一个并发会话；本 skill 既不使用也不要求它。
+> **版本说明：** browser-search 固定使用 CloakBrowser `^0.6.3` 和 Playwright Core `1.64.1`。CloakBrowser 0.6 需要 Node.js 20.19+ 或 22.12+。本 skill 使用 CloakBrowser 的免费二进制文件（Chromium 146; macOS 上为 145），无需许可证密钥；封装层的更新（Linux arm64 支持、更安全的二进制下载、每个持久化配置文件的稳定指纹、更可靠的拟人化操作）同样适用。请勿将 CloakBrowser 升级到 0.6 以上：从 0.7 起，每次启动都需要许可证密钥（通过电子邮件获取的免费密钥仅允许一个并发会话；更多会话需要付费的 Pro 计划）。因此本 skill 会隐藏 CloakBrowser 的 "Update available" 提示，并且在安装了更新版本时 `scripts/check.sh` 会发出警告。
 
 ## 为什么同时使用Camofox和CloakBrowser？
 

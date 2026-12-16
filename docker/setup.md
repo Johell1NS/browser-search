@@ -79,3 +79,16 @@ docker ps | grep -E 'searxng|camofox'
 curl -s http://localhost:9377/health   # Camofox
 curl -s http://localhost:8080/health   # SearXNG
 ```
+
+### "ports are not available" / "address already in use" when starting Camofox
+
+The host port (9377) is taken, so Docker cannot start the container. `camofox.mjs` reports it with a hint for the current system.
+
+- **Linux / macOS:** another process holds the port: find it with `ss -ltnp | grep 9377` (Linux) or `lsof -i :9377` (macOS), and stop it.
+- **Windows (Docker Desktop):** besides another process, Windows can reserve the port for Hyper-V/WinNAT, often after a reboot or an update. Check with `netsh interface ipv4 show excludedportrange protocol=tcp`: if 9377 falls in a listed range, run `net stop winnat` then `net start winnat` in an administrator terminal and start the container again.
+
+If the port cannot be freed, recreate the container on another host port (e.g. `-p 127.0.0.1:9378:9377`) and set `CAMOFOX_URL=http://localhost:9378`.
+
+### SearXNG engines suspended
+
+SearXNG suspends an engine after a CAPTCHA or a "too many requests" answer, for a time set by `search.suspended_times` in `settings.yml` (by default one hour for too many requests, one day for a CAPTCHA). While engines are suspended, more queries only return fewer results: `searxng.mjs` says so in `warning` and suggests engines that are still answering. Enabling more web engines in `settings.yml` (e.g. `startpage`, `mojeek`, `google`) spreads the load so a single suspended engine matters less.
