@@ -209,7 +209,12 @@ sep
 
 echo "─── CloakBrowser ───"
 if cloak_pkg_ok; then
-    ok "cloakbrowser npm package installed ($(cloak_version))"
+    CLOAK_VER="$(cloak_version)"
+    case "$CLOAK_VER" in
+        0.6.*) ok "cloakbrowser npm package installed ($CLOAK_VER)" ;;
+        *) warn "cloakbrowser $CLOAK_VER installed: from 0.7 on every launch needs a license key (free key: one session at a time)"
+           info "Back to the version the skill uses: npm install (from repo root)" ;;
+    esac
 else
     fail "cloakbrowser not installed"
     info "Run: npm install (from repo root)"

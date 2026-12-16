@@ -156,7 +156,7 @@ node scripts/cloak/cloak-fetch.mjs "https://protected-site.com" --proxy socks5:/
 node scripts/cloak/cloak-fetch.mjs "https://example.com" --format markdown
 ```
 
-> **バージョンについて:** browser-searchはCloakBrowser `^0.6.3`とPlaywright Core `1.64.1`を固定しています。CloakBrowser 0.6にはNode.js 20.19+または22.12+が必要です。このスキルはCloakBrowserの無料バイナリ（Chromium 146; macOSでは145）を使用し、ライセンスキーは不要です。ラッパーの更新（Linux arm64サポート、より安全なバイナリのダウンロード、永続プロファイルごとの安定したフィンガープリント、より信頼性の高いヒューマナイズ操作）もこれに適用されます。無料キー（`cloakbrowser login`によるGitHubサインイン）を使うと最新のバイナリが利用できますが、同時セッションは1つです。このスキルはそれを使用せず、必須でもありません。
+> **バージョンについて:** browser-searchはCloakBrowser `^0.6.3`とPlaywright Core `1.64.1`を固定しています。CloakBrowser 0.6にはNode.js 20.19+または22.12+が必要です。このスキルはCloakBrowserの無料バイナリ（Chromium 146; macOSでは145）を使用し、ライセンスキーは不要です。ラッパーの更新（Linux arm64サポート、より安全なバイナリのダウンロード、永続プロファイルごとの安定したフィンガープリント、より信頼性の高いヒューマナイズ操作）もこれに適用されます。CloakBrowserを0.6より新しいバージョンに更新しないでください。0.7以降は起動のたびにライセンスキーが必要です（メールで取得できる無料キーは同時セッション1つまで。それ以上は有料のProプランが必要）。そのため、このスキルはCloakBrowserの「Update available」通知を非表示にし、新しいバージョンがインストールされている場合は`scripts/check.sh`が警告します。
 
 ## なぜCamofoxとCloakBrowserの両方なのか？
 

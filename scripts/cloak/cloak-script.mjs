@@ -26,6 +26,9 @@ let _cloakModScript = null;
 async function getCloakScript() {
   if (_cloakModScript) return _cloakModScript;
   try {
+    // No "Update available" notice: from 0.7 on cloakbrowser needs a license key on every launch,
+    // so following the notice would break the skill. CLOAKBROWSER_AUTO_UPDATE=true restores it.
+    if (process.env.CLOAKBROWSER_AUTO_UPDATE === undefined) process.env.CLOAKBROWSER_AUTO_UPDATE = 'false';
     _cloakModScript = await import('cloakbrowser');
     return _cloakModScript;
   } catch (e) {

@@ -156,7 +156,7 @@ node scripts/cloak/cloak-fetch.mjs "https://protected-site.com" --proxy socks5:/
 node scripts/cloak/cloak-fetch.mjs "https://example.com" --format markdown
 ```
 
-> **버전 참고:** browser-search는 CloakBrowser `^0.6.3` 및 Playwright Core `1.64.1`을 고정합니다. CloakBrowser 0.6은 Node.js 20.19+ 또는 22.12+가 필요합니다. 이 스킬은 라이선스 키가 필요 없는 CloakBrowser 무료 바이너리(Chromium 146; macOS에서는 145)를 사용하며, 래퍼 업데이트(Linux arm64 지원, 더 안전한 바이너리 다운로드, 영구 프로필별 안정적인 핑거프린트, 더 신뢰할 수 있는 휴머나이즈 동작)도 여기에 적용됩니다. 무료 키(`cloakbrowser login`을 통한 GitHub 로그인)는 동시 세션 1개로 최신 바이너리를 사용할 수 있게 해 주지만, 이 스킬은 이를 사용하지도 요구하지도 않습니다.
+> **버전 참고:** browser-search는 CloakBrowser `^0.6.3` 및 Playwright Core `1.64.1`을 고정합니다. CloakBrowser 0.6은 Node.js 20.19+ 또는 22.12+가 필요합니다. 이 스킬은 라이선스 키가 필요 없는 CloakBrowser 무료 바이너리(Chromium 146; macOS에서는 145)를 사용하며, 래퍼 업데이트(Linux arm64 지원, 더 안전한 바이너리 다운로드, 영구 프로필별 안정적인 핑거프린트, 더 신뢰할 수 있는 휴머나이즈 동작)도 여기에 적용됩니다. CloakBrowser를 0.6보다 높은 버전으로 업데이트하지 마세요. 0.7부터는 실행할 때마다 라이선스 키가 필요합니다(이메일로 받는 무료 키는 동시 세션 1개만 허용하며, 더 많은 세션에는 유료 Pro 플랜이 필요합니다). 그래서 이 스킬은 CloakBrowser의 "Update available" 알림을 숨기고, 더 새로운 버전이 설치되어 있으면 `scripts/check.sh`가 경고합니다.
 
 ## 왜 Camofox와 CloakBrowser 둘 다인가?
 

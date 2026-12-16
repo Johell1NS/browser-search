@@ -239,7 +239,7 @@ async function readability(tabId) {
     trustedTypesPolicy +
     js +
     '; var a = new Readability(document.cloneNode(true)).parse();' +
-    'JSON.stringify({title: a?.title || null, text: a?.textContent || null, excerpt: a?.excerpt || null, length: a?.length || 0})';
+    'JSON.stringify({title: a?.title || null, text: a?.textContent || null, excerpt: a?.excerpt || null, length: a?.length || 0, publishedTime: a?.publishedTime || null, byline: a?.byline || null})';
   return evaluate(tabId, expression);
 }
 
