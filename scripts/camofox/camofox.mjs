@@ -381,6 +381,51 @@ async function cmdStop() {
   ok({ stopped: true });
 }
 
+// PDF aperto nel visualizzatore di Firefox (PDF.js): Readability e il testo della pagina vedono solo
+// le pagine gia' disegnate (le prime), quindi il testo si legge da PDF.js pagina per pagina.
+// PDFViewerApplication sta nel contesto della pagina: dal contesto isolato dell'evaluate si arriva
+// con wrappedJSObject, e il lavoro asincrono gira li' dentro (le Promise della pagina non si
+// possono attendere da qui). Restituisce null se la pagina non e' un PDF.
+// Budget sotto i 30 s di default dell'evaluate su Camofox: oltre, si restituiscono le pagine lette.
+const PDF_TEXT_EXPR = `(async () => {
+  const w = window.wrappedJSObject;
+  if (!w || typeof w.PDFViewerApplication !== 'object' || !w.PDFViewerApplication) return null;
+  w.__bsPdf = null;
+  w.eval(\`(async () => {
+    const app = PDFViewerApplication;
+    const t0 = Date.now();
+    while (!app.pdfDocument && Date.now() - t0 < 8000) await new Promise((r) => setTimeout(r, 200));
+    const doc = app.pdfDocument;
+    if (!doc) { window.__bsPdf = JSON.stringify({ error: 'PDF not loaded (it may be password-protected)' }); return; }
+    const pages = [];
+    let i = 1;
+    for (; i <= doc.numPages && Date.now() - t0 < 20000; i++) {
+      const tc = await (await doc.getPage(i)).getTextContent();
+      pages.push(tc.items.map((it) => it.str + (it.hasEOL ? '\\\\n' : '')).join('').replace(/[ \\\\t]+\\\\n/g, '\\\\n').trim());
+    }
+    let title = '';
+    try { title = (await doc.getMetadata())?.info?.Title || ''; } catch {}
+    window.__bsPdf = JSON.stringify({ pages: doc.numPages, pagesRead: i - 1, title, text: pages.join('\\\\n\\\\n') });
+  })().catch((e) => { window.__bsPdf = JSON.stringify({ error: String(e) }); })\`);
+  const t0 = Date.now();
+  while (!w.__bsPdf && Date.now() - t0 < 24000) await new Promise((r) => setTimeout(r, 200));
+  return w.__bsPdf ? String(w.__bsPdf) : JSON.stringify({ error: 'PDF text extraction timed out' });
+})()`;
+
+async function readPdfText(tabId) {
+  try {
+    const res = await client.evaluate(tabId, PDF_TEXT_EXPR);
+    if (!res?.result) return null;
+    const pdf = JSON.parse(res.result);
+    // Un PDF scansionato ha pagine senza testo: restano solo i separatori.
+    if (typeof pdf.text === "string" && !pdf.text.trim()) pdf.text = "";
+    return pdf;
+  } catch (err) {
+    client.logStep(`Lettura PDF fallita: ${err.message.slice(0, 120)}`);
+    return null;
+  }
+}
+
 async function cmdReadability(urls, { minChars = 0 } = {}) {
   const results = [];
   for (const url of urls) {
@@ -392,9 +437,16 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
       let readabilityError = null;
       let snapshotError = null;
       let navInfo = {};
+      let pdf = null;
 
       await withRecoverableTab(url, async (tabId, tab) => {
         navInfo = navStatus(tab);
+        pdf = await readPdfText(tabId);
+        if (pdf?.text) {
+          client.logStep(`PDF: ${pdf.pagesRead}/${pdf.pages} pagine lette dal visualizzatore`);
+          return;
+        }
+        if (pdf) client.logStep(`PDF senza testo leggibile (${pdf.error || "nessun testo"}), passo a Readability`);
         const maxAttempts = 2;
         for (let attempt = 1; attempt <= maxAttempts; attempt++) {
           client.logStep(`Readability tentativo ${attempt}/${maxAttempts}...`);
@@ -442,10 +494,12 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
       }, { waitMs: 2000 });
 
       const item = { url, readability: readabilityResult, snapshot: snapshotResult, ...navInfo };
+      if (pdf?.text) item.pdf = pdf;
+      else if (pdf) item.pdfError = pdf.error || "nessun testo nel PDF (forse e' una scansione)";
       if (renderedText) item.renderedText = renderedText;
       if (snapshotError) item.snapshotError = snapshotError;
       if (readabilityError) item.readabilityError = readabilityError;
-      if (!readabilityResult && !snapshotResult && !renderedText) item.error = readabilityError || snapshotError || "nessun contenuto";
+      if (!pdf?.text && !readabilityResult && !snapshotResult && !renderedText) item.error = readabilityError || snapshotError || "nessun contenuto";
       results.push(item);
     } catch (err) {
       results.push({ url, readability: null, snapshot: null, error: err.message });

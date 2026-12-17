@@ -385,6 +385,8 @@ async function fetchInContext(context, url, opts, existingPage = null) {
       content: truncate(content, opts.maxChars),
       format,
       httpStatus: navResponse?.status?.() ?? null,
+      // Chromium shows a PDF in a plugin the page text cannot reach: the caller can say so.
+      ...(/application\/pdf/i.test(navResponse?.headers?.()?.['content-type'] || '') ? { pdf: true } : {}),
       chars: (content || '').length,
       challenge: challenge.detected ? { strategy: challenge.strategy } : null,
       challengeResolved: challenge.resolved,

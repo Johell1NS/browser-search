@@ -20,7 +20,7 @@ Add `--fullpage` for full-page screenshot. ⚠️ Writes a PNG file (breaks read
 exec node <skill_dir>/scripts/camofox/camofox.mjs pdf <url> [output-path]
 ```
 
-Saves the complete PDF that the browser loaded (including PDFs behind a bot check) and returns `{pdf: <path>, bytes}`. Read the file afterwards with your own PDF tools: `smart-extract` only sees the pages the in-browser viewer has rendered, so it returns a fraction of long papers. Requires Camofox 1.16+, limit 50 MB. Fails with a clear error if the URL is not a PDF. ⚠️ Writes a file (breaks read-only rule); default path is in the system temp directory.
+Saves the complete PDF that the browser loaded (including PDFs behind a bot check) and returns `{pdf: <path>, bytes}`. To read the text of a PDF you do not need this command: `smart-extract` returns the text of every page. Use `pdf` only when you need the file itself (images, tables, layout), and read it with your own PDF tools. Requires Camofox 1.16+, limit 50 MB. Fails with a clear error if the URL is not a PDF. ⚠️ Writes a file (breaks read-only rule); default path is in the system temp directory.
 
 ### Health & start
 
