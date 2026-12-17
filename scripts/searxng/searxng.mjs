@@ -289,8 +289,11 @@ function mapResult(r) {
 async function cmdSearch() {
   const raw = process.argv.slice(3);
   let groups;
+  // The --query form always prints "searches": one shape whether one or several queries are given.
+  let queryForm = false;
   if (!raw.length || raw[0].startsWith("--")) {
     groups = parseQueryGroups(raw);
+    queryForm = true;
   } else {
     if (!raw[0]) {
       fail("Missing query. Usage: searxng.mjs search <query> [flags]");
@@ -330,7 +333,7 @@ async function cmdSearch() {
   }
 
   const out =
-    groups.length === 1 ? { ok: true, ...results[0] } : { ok: true, searches: results };
+    queryForm ? { ok: true, searches: results } : { ok: true, ...results[0] };
   // Compact JSON: the indentation only cost tokens.
   process.stdout.write(JSON.stringify(out) + "\n");
 }

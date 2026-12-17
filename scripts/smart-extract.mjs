@@ -43,6 +43,7 @@ OPTIONS:
 
 BEHAVIOR:
   - Every URL goes through Camofox (readability → snapshot → rendered text, one page load).
+    A PDF is read from the browser's PDF viewer, every page (source "camofox-pdf").
   - Every URL that fails is retried automatically with CloakBrowser, all in one browser.
     With --expr only URLs that look blocked (HTTP >= 400, error page, page not loaded)
     are retried, and CloakBrowser evaluates the same expression: an empty expression on
@@ -295,6 +296,13 @@ async function camofoxRead(url, opts, ctx, steps, start) {
   steps.push({ tool: 'camofox-readability', ok: !s1.failed && !loadFailed, reason: s1.reason || item?.error || null, elapsedMs: s1.elapsedMs });
 
   const candidates = [];
+  // PDF: the whole text read from the viewer, page by page (the other sources only see the first pages).
+  if (item?.pdf?.text) {
+    candidates.push({
+      source: 'camofox-pdf', content: item.pdf.text, title: item.pdf.title || '',
+      pdf: { pages: item.pdf.pages, pagesRead: item.pdf.pagesRead },
+    });
+  }
   if (item?.readability?.text) candidates.push({ source: 'camofox-readability', content: item.readability.text, title: item.readability.title || '' });
   const snap = snapshotText(item?.snapshot);
   if (snap) candidates.push({ source: 'camofox-snapshot', content: snap });
@@ -306,9 +314,17 @@ async function camofoxRead(url, opts, ctx, steps, start) {
   let reason = s1.reason || item?.error || 'no content';
   for (const c of candidates) {
     const poor = isPoorContent(c.content, opts.minChars);
-    if (!poor) return finish(url, steps, start, ctx, { ok: true, content: c.content, chars: c.content.length, title, ...meta, source: c.source });
+    if (!poor) {
+      const r = finish(url, steps, start, ctx, { ok: true, content: c.content, chars: c.content.length, title, ...meta, source: c.source });
+      if (c.pdf) {
+        r.pdf = c.pdf;
+        if (c.pdf.pagesRead < c.pdf.pages) r.pdf.warning = `only the first ${c.pdf.pagesRead} of ${c.pdf.pages} pages were read (time limit)`;
+      }
+      return r;
+    }
     reason = poor;
   }
+  if (item?.pdfError) reason = `PDF without readable text (${item.pdfError}); ${reason}`;
   const best = candidates.sort((a, b) => b.content.length - a.content.length)[0] || null;
   return finish(url, steps, start, ctx, {
     ok: false, content: best?.content || null, chars: best?.content.length || 0, title, source: best?.source || 'camofox',
@@ -382,11 +398,14 @@ async function processCloak(urls, opts) {
       step.reason = it?.error || globalReason;
       return { url, ok: false, content: null, chars: 0, reason: step.reason, source: 'cloak', steps: [step] };
     }
-    const poor = opts.expr
+    let poor = opts.expr
       ? (it.exprError ? `expression failed: ${it.exprError}`
         : it.exprEmpty ? 'expression returned nothing: check the selector, or the element is not on the page (login, age gate, consent wall)'
         : isErrorPage(it.content) ? 'error or challenge page detected via --expr' : null)
       : isPoorContent(it.content, opts.minChars);
+    if (poor && it.pdf) {
+      poor = 'PDF: CloakBrowser (Chromium) cannot read the text of a PDF; read it without --fallback, Camofox reads the whole document';
+    }
     step.ok = !poor;
     step.reason = poor;
     const r = { url, ok: !poor, content: it.content || null, chars: (it.content || '').length, title: it.title || '', source: 'cloak', steps: [step] };
