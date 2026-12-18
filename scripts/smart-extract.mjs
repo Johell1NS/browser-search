@@ -89,7 +89,9 @@ function run(cmd, args, opts = {}) {
       if (VERBOSE && stderr) process.stderr.write(stderr);
       if (!res.data || res.data.error || res.data.ok === false) {
         res.failed = true;
-        res.reason = res.data?.error || res.parseError || (res.killed ? `timeout after ${timeout} ms` : `exit ${res.exitCode}`);
+        // An uncaught exception prints only on stderr: its "Error: ..." line says more than the exit code.
+        const thrown = res.stderr?.match(/^\w*Error: (.+)$/m)?.[1];
+        res.reason = res.data?.error || res.parseError || (res.killed ? `timeout after ${timeout} ms` : (thrown ? thrown.slice(0, 500) : `exit ${res.exitCode}`));
       }
       resolve(res);
     });
@@ -235,6 +237,16 @@ function markCamofoxStuck(why) {
   log(`Camofox stuck (${why}): skipping Camofox for the remaining URLs`);
 }
 
+// Camofox (Firefox) refuses a certificate it cannot verify, e.g. a site that does not send its
+// intermediate certificate (Chromium fetches the missing one, Firefox does not). The raw 502 reads
+// like a Camofox failure: say what it is. The URL is still retried with CloakBrowser.
+function sslReason(reason) {
+  const text = String(reason || '');
+  if (!/ssl_error|SEC_ERROR|SSL_ERROR/.test(text)) return null;
+  const code = text.match(/(?:SEC|SSL)_ERROR_[A-Z_]+/)?.[0] || 'ssl_error';
+  return `site certificate not accepted by Camofox (${code}): the site likely sends an incomplete certificate chain; a problem of the site, not of Camofox`;
+}
+
 function isTimeoutStep(s) {
   return /timeout|timed out/i.test(s.reason || '');
 }
@@ -341,6 +353,12 @@ async function processCamofox(url, opts) {
   const ctx = { httpStatus: null };
   const steps = [];
   const r = opts.expr ? await camofoxExpr(url, opts, ctx, steps, start) : await camofoxRead(url, opts, ctx, steps, start);
+  let ssl = null;
+  for (const s of steps) {
+    const why = sslReason(s.reason);
+    if (why) s.reason = ssl = why;
+  }
+  if (!r.ok && ssl) r.reason = ssl;
   if (!r.ok && steps.some((s) => /camofox_stuck/.test(s.reason || ''))) {
     markCamofoxStuck('restart failed');
   } else if (!r.ok && opts.escalate && !camofoxProbed && steps.some(isTimeoutStep)) {
