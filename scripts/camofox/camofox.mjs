@@ -85,7 +85,7 @@ function usage() {
 Subcomandi:
   health                              Stato del browser
   prepare                             Pulizia storage periodica + browser pronto (prima di comandi in parallelo);
-                                       apre una tab di prova e riavvia il browser se le tab non si aprono
+                                       apre una tab di prova e riavvia il browser (o il container) se le tab non si aprono
   probe                               Il browser apre davvero una tab? ({"healthy": true|false}, ~10 s max)
   start                               Avvia browser
   stop                                Ferma browser
@@ -291,17 +291,22 @@ async function isBrowserStuck() {
 }
 
 // Se il riavvio non riesce l'errore porta il marcatore "camofox_stuck": smart-extract salta Camofox per gli URL restanti.
+// Un server bloccato puo' non rispondere nemmeno a /stop: si aspetta poco (8 s), poi si riavvia il container
+// (-t 5: un server bloccato non esce da solo col SIGTERM, inutile aspettare i 10 s di default).
 async function recoverStuckBrowser() {
   client.logStep("Creazione tab bloccata, fermo il browser e lo riavvio...");
   try {
     try {
-      await client.stop();
+      await client.request("POST", "/stop", { body: {}, timeoutMs: 8000 });
     } catch (err) {
       if (client.IS_LOCAL) {
         client.logStep(`stop fallito (${err.message.slice(0, 80)}), provo docker restart...`);
-        try { execSync(`docker restart ${CONTAINER}`, { stdio: "pipe", windowsHide: true }); } catch {}
+        try { docker(`restart -t 5 ${CONTAINER}`); } catch (restartErr) {
+          const msg = (String(restartErr.stderr || "").trim() || String(restartErr.message || restartErr)).replace(/\s+/g, " ").trim();
+          throw new Error(`/stop does not answer and container ${CONTAINER} could not be restarted: ${msg.slice(0, 300)}`);
+        }
       } else {
-        client.logStep(`stop fallito (${err.message.slice(0, 80)}), Camofox remoto: niente docker restart`);
+        throw new Error(`Camofox at ${client.BASE_URL} does not answer /stop (remote: restart it on its host)`);
       }
     }
     await new Promise((r) => setTimeout(r, 2000));

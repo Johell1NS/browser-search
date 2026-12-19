@@ -511,8 +511,9 @@ async function main() {
 
   // Storage cleanup and browser start once, before the per-URL commands.
   if (todo.length) {
-    // 45s: enough for a cold start or a browser restart; a stuck Camofox does not hold up the whole run.
-    const prep = await run(CAMOFOX, ['prepare'], { timeout: 45000 });
+    // 75s: enough for a cold start, a browser restart or, when the server no longer answers, a container
+    // restart (test tab 8s + /stop 8s + docker restart + new browser); a healthy Camofox takes a few seconds.
+    const prep = await run(CAMOFOX, ['prepare'], { timeout: 75000 });
     if (prep.failed) {
       log(`camofox prepare: ${prep.reason}`);
       // Camofox down or not opening tabs: every URL would wait for its own timeout.
