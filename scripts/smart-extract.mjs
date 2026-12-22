@@ -326,7 +326,8 @@ async function camofoxRead(url, opts, ctx, steps, start) {
   }
   if (item?.readability?.text) candidates.push({ source: 'camofox-readability', content: item.readability.text, title: item.readability.title || '' });
   const snap = snapshotText(item?.snapshot);
-  if (snap) candidates.push({ source: 'camofox-snapshot', content: snap });
+  // The snapshot still has the consent banner in it: when there is one, only the rendered text is used.
+  if (snap && !item?.consentBanner) candidates.push({ source: 'camofox-snapshot', content: snap });
   const rendered = smartStringify(item?.renderedText);
   if (rendered) {
     const c = { source: 'camofox-render-text', content: rendered, title: item?.readability?.title || '' };
@@ -337,7 +338,7 @@ async function camofoxRead(url, opts, ctx, steps, start) {
 
   const title = candidates[0]?.title || '';
   const meta = pageMeta(item?.readability);
-  let reason = s1.reason || item?.error || 'no content';
+  let reason = s1.reason || item?.error || (item?.consentBanner ? 'only the cookie/consent banner was read, not the page' : 'no content');
   for (const c of candidates) {
     const poor = isPoorContent(c.content, opts.minChars);
     if (!poor) {

@@ -9,7 +9,7 @@ import { detectChallenge, extractState, waitForChallenge } from './challenges.mj
 import { validateUrlWithDns } from './lib/url-validation.mjs';
 import { RateLimiter } from './lib/rate-limiter.mjs';
 import { acquireSession } from './lib/session.mjs';
-import { CLEAN_CLONE_EXPR } from '../camofox/page-clone.mjs';
+import { CLEAN_CLONE_EXPR, PAGE_TEXT_EXPR } from '../camofox/page-clone.mjs';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -369,11 +369,11 @@ async function fetchInContext(context, url, opts, existingPage = null) {
       // Page metadata (meta tags, JSON-LD): kept even when the plain text is used instead.
       if (art?.publishedTime) meta.publishedTime = art.publishedTime;
       if (art?.byline) meta.byline = art.byline;
-      const text = await pageText(page);
-      // Readability that kept less than 1000 characters and less than a quarter of the page usually picked
+      const text = await page.evaluate(PAGE_TEXT_EXPR).then((r) => r.text).catch(() => '');
+      // Readability that kept less than 1000 characters and less than a third of the page usually picked
       // the wrong block. Measured without the layout whitespace, which can more than double the length.
       const size = (t) => t.replace(/\s+/g, ' ').trim().length;
-      if (art?.text && (size(art.text) >= 1000 || size(art.text) * 4 >= size(text))) {
+      if (art?.text && (size(art.text) >= 1000 || size(art.text) * 3 >= size(text))) {
         content = art.text;
       } else {
         content = text;
