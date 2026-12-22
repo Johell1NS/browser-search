@@ -43,6 +43,18 @@ docker start camofox-browser 2>/dev/null || docker run -d \
 
 SearXNG reads `settings.yml` from the folder mounted on `/etc/searxng` (`core-config` in the official Docker setup). Restart the container after every change.
 
+**No folder on the host?** If the container was started without mounting one, `settings.yml` is in a Docker volume (`docker inspect <container>` shows `"Type": "volume"` for `/etc/searxng`). Edit a copy and write it back; the same commands work on Linux, macOS and Windows (Git Bash, not PowerShell):
+
+```bash
+docker exec <container> sh -c 'cp /etc/searxng/settings.yml /etc/searxng/settings.yml.bak'
+docker exec <container> sh -c 'cat /etc/searxng/settings.yml' > settings.yml
+# edit settings.yml, then:
+docker exec -i <container> sh -c 'cat > /etc/searxng/settings.yml' < settings.yml
+docker restart <container>
+```
+
+Keep that copy, it contains your `secret_key`: a restart keeps the volume, but a container created again starts with a new, default one. To avoid it, create the container with a folder of yours mounted on `/etc/searxng` and put the file there.
+
 **Required.** By default the JSON output is off and `searxng.mjs` fails with `HTTP 403`:
 
 ```yaml
