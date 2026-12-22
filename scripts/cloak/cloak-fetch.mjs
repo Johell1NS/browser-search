@@ -9,7 +9,7 @@ import { detectChallenge, extractState, waitForChallenge } from './challenges.mj
 import { validateUrlWithDns } from './lib/url-validation.mjs';
 import { RateLimiter } from './lib/rate-limiter.mjs';
 import { acquireSession } from './lib/session.mjs';
-import { CLEAN_CLONE_EXPR, PAGE_TEXT_EXPR } from '../camofox/page-clone.mjs';
+import { CLEAN_CLONE_EXPR, PAGE_TEXT_EXPR, domToText } from '../camofox/page-clone.mjs';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -273,16 +273,9 @@ async function extractReadability(page) {
   try { return await page.evaluate(expr); } catch { return null; }
 }
 
-// --expr: same conversion as Camofox evaluate in smart-extract (element → text, object → JSON).
-// The expression is wrapped to convert DOM nodes in the page; if the wrap is not valid JS
-// (e.g. the expression has statements), it is evaluated as given.
+// --expr: same conversion as Camofox (element → text, object → JSON).
 async function evalExpr(page, expr) {
-  const wrapped = `(() => { const __v = (${expr}\n); if (__v && typeof __v === 'object' && __v.nodeType === 1) return (__v.innerText || __v.textContent || '').trim(); if (__v && typeof __v === 'object' && typeof __v.length === 'number' && __v[0] && __v[0].nodeType === 1) return Array.from(__v, (n) => (n.innerText || n.textContent || '').trim()); return __v; })()`;
-  let v;
-  try { v = await page.evaluate(wrapped); } catch (e) {
-    if (!/SyntaxError/i.test(String(e?.message))) throw e;
-    v = await page.evaluate(expr);
-  }
+  const v = await page.evaluate(domToText(expr));
   if (v === undefined || v === null) return '';
   if (typeof v === 'string') return v;
   if (typeof v === 'number' || typeof v === 'boolean') return String(v);
