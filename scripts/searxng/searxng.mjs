@@ -169,6 +169,11 @@ async function searchOne(query, flags) {
         : `SearXNG returned invalid JSON: ${err.message}`
     );
   }
+  // Some engines hide the real address behind a relative redirect ("http:///go/..."): without a
+  // host the URL cannot be opened, so the result is dropped and counted in "discarded_results".
+  const all = data.results || [];
+  const usable = all.filter((r) => hasHost(r.url));
+  const discarded = all.filter((r) => !hasHost(r.url));
   const out = {
     query: data.query || query,
     parameters: {
@@ -178,9 +183,8 @@ async function searchOne(query, flags) {
       engines: flags.engines || null,
       page: flags.page || 1,
     },
-    result_count: (data.results || []).length,
-    // some engines return relative redirects ("http:///go/..."): unusable, dropped
-    results: (data.results || []).filter((r) => hasHost(r.url)).map(mapResult),
+    result_count: usable.length,
+    results: usable.map(mapResult),
   };
   // Results come sorted by score: the top ones are enough in most cases and the rest only cost
   // tokens. result_count keeps the total; --limit 0 returns everything.
@@ -192,13 +196,20 @@ async function searchOne(query, flags) {
     reason,
   }));
   if (unresponsive.length) out.unresponsive_engines = unresponsive;
-  // Engines that actually gave results: with only one, nothing is cross-checked between engines.
-  const answered = new Set();
-  for (const r of data.results || []) for (const e of (r.engines?.length ? r.engines : [r.engine])) if (e) answered.add(e);
-  if (answered.size === 1 && unresponsive.length && !flags.engines) {
-    out.warning = `all results come from one engine (${[...answered][0]}): the others failed (see unresponsive_engines). Cross-check with other queries, retry later, or try --engines with other engines enabled on the instance.`;
-  } else if (!out.results.length && unresponsive.length) {
-    out.warning = await noResultsWarning(unresponsive, flags);
+  const discardedEngines = enginesOf(discarded);
+  if (discarded.length) out.discarded_results = { count: discarded.length, engines: discardedEngines };
+  // Engines that actually gave usable results: with only one, nothing is cross-checked.
+  const answered = enginesOf(usable);
+  const discardedNote = `${discarded.length} result(s) from ${discardedEngines.join(", ")} were discarded because the engine hides their real URL`;
+  if (!usable.length && (unresponsive.length || discarded.length)) {
+    out.warning = await noResultsWarning(unresponsive, flags, discardedEngines, discardedNote);
+  } else if (answered.length === 1 && !flags.engines && (unresponsive.length || discarded.length)) {
+    const why = [];
+    if (unresponsive.length) why.push("the others failed (see unresponsive_engines)");
+    if (discarded.length) why.push(discardedNote);
+    out.warning = `all results come from one engine (${answered[0]}): ${why.join("; ")}. Cross-check with other queries, retry later, or try --engines with other engines enabled on the instance.`;
+  } else if (discarded.length > usable.length) {
+    out.warning = `partial results: ${discardedNote}. Use other engines with --engines.`;
   }
   if (data.suggestions?.length) out.suggestions = data.suggestions;
   if (data.corrections?.length) out.corrections = data.corrections;
@@ -215,16 +226,28 @@ async function searchOne(query, flags) {
   return out;
 }
 
-// No results and some engines failed: the query may be fine, the engines are not answering.
+function enginesOf(results) {
+  return [...new Set(results.flatMap((r) => (r.engines?.length ? r.engines : [r.engine])).filter(Boolean))];
+}
+
+// No usable results: the query may be fine, the engines failed or gave only URLs without a host.
 // SearXNG suspends an engine after a CAPTCHA or "too many requests" (from minutes to a day,
 // search.suspended_times in settings.yml): more queries in a row only extend the block.
-async function noResultsWarning(unresponsive, flags) {
+async function noResultsWarning(unresponsive, flags, discardedEngines, discardedNote) {
   const failed = new Set(unresponsive.map((u) => u.engine));
   const suspended = unresponsive.some((u) => /suspended/i.test(u.reason || ""));
-  let msg = `no results, and ${failed.size} engine(s) failed (see unresponsive_engines)`;
-  msg += suspended
-    ? ": SearXNG suspended them after CAPTCHAs or too many requests, and they stay suspended for minutes to hours, so more queries now will not help."
-    : ": the failure may be temporary.";
+  let msg = "";
+  if (discardedEngines.length) {
+    msg = `no usable results: ${discardedNote}. Repeating the query on ${discardedEngines.join(", ")} will not help.`;
+  }
+  if (failed.size) {
+    msg += msg ? ` Also, ${failed.size}` : `no results, and ${failed.size}`;
+    msg += " engine(s) failed (see unresponsive_engines)";
+    msg += suspended
+      ? ": SearXNG suspended them after CAPTCHAs or too many requests, and they stay suspended for minutes to hours, so more queries now will not help."
+      : ": the failure may be temporary.";
+  }
+  for (const e of discardedEngines) failed.add(e);
   const others = await otherEngines(failed, flags.categories || "general");
   if (others.length) {
     msg += flags.engines
