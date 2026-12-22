@@ -281,6 +281,11 @@ function sslReason(reason) {
   return `site certificate not accepted by Camofox (${code}): the site likely sends an incomplete certificate chain; a problem of the site, not of Camofox`;
 }
 
+// camofox.mjs recognized a URL that the site sends as a file (e.g. JSON served as application/vnd.api+json).
+function isFileDownload(reason) {
+  return /^file download: /.test(reason || '');
+}
+
 function isTimeoutStep(s) {
   return /timeout|timed out/i.test(s.reason || '');
 }
@@ -316,6 +321,11 @@ async function camofoxExpr(url, opts, ctx, steps, start) {
   const v1 = httpStatusOf(s1.data); if (v1 !== null) ctx.httpStatus = v1;
   let str = tryResult('camofox-evaluate', s1);
   if (str !== null) return finish(url, steps, start, ctx, { ok: true, content: str, chars: str.length, source: 'camofox-evaluate' });
+
+  // A file that Firefox downloads instead of showing: a second try would end the same way.
+  if (isFileDownload(s1.reason)) {
+    return finish(url, steps, start, ctx, { ok: false, content: null, chars: 0, source: 'camofox', reason: s1.reason, blocked: true });
+  }
 
   // Second try in a tab left open for a moment, for pages that render late.
   let challenged = false;
@@ -470,6 +480,7 @@ async function processCloak(urls, opts) {
     const step = { tool: 'cloak', ok: false, reason: null, elapsedMs: it?.elapsedMs ?? res.elapsedMs };
     if (!it || it.error) {
       step.reason = it?.error || globalReason;
+      if (/Download is starting/.test(step.reason || '')) step.reason = 'file download: the site sends this URL as a file, not as a page';
       return { url, ok: false, content: null, chars: 0, reason: step.reason, source: 'cloak', steps: [step] };
     }
     let poor = opts.expr

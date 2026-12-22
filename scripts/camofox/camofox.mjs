@@ -280,15 +280,46 @@ function isStuckTabError(err) {
   return err?.status === 500 && /^POST \/tabs /.test(err.message || "");
 }
 
+// Un download fa fallire la tab subito; dopo un errore lento (sito che non risponde) non vale la pena riprovare l'URL.
+const failedFast = (startedAt) => Date.now() - startedAt < 10000;
+
 // Sonda: se una tab su una pagina banale si apre, il browser e' sano e il problema e' l'URL.
-async function isBrowserStuck() {
+// Con urlToCheck, nella stessa tab si controlla anche se quell'URL e' un file da scaricare.
+async function isBrowserStuck(urlToCheck = null) {
+  let tab;
   try {
-    const tab = await client.createTab("http://example.com", { timeoutMs: 8000 });
-    try { await client.closeTab(tab.tabId); } catch {}
-    return false;
+    tab = await createTrackedTab("http://example.com", { timeoutMs: 8000 });
   } catch {
     return true;
   }
+  let file = null;
+  try {
+    if (urlToCheck) file = await downloadedFile(tab.tabId, urlToCheck);
+  } finally {
+    try { await closeTrackedTab(tab.tabId); } catch {}
+  }
+  if (file) throw new Error(`file download: the site sends this URL as a file that Firefox does not show (${file.filename}, ${file.bytes} bytes), so Camofox cannot read it`);
+  return false;
+}
+
+// Firefox scarica i tipi di contenuto che non sa mostrare (es. application/vnd.api+json) e il server risponde
+// col solito 500 senza motivo. Navigando da una tab gia' aperta il download resta invece registrato nella tab.
+async function downloadedFile(tabId, url) {
+  try {
+    await client.request("POST", `/tabs/${tabId}/navigate`, { body: { userId: client.USER_ID, url }, timeoutMs: 8000 });
+    return null;
+  } catch (err) {
+    if (err.status !== 500) return null;
+  }
+  // Il download compare nell'elenco solo a salvataggio finito.
+  for (let i = 0; i < 5; i++) {
+    try {
+      const file = (await client.downloads(tabId))?.downloads?.[0];
+      if (file) return file;
+    } catch { return null; }
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  return null;
 }
 
 // Se il riavvio non riesce l'errore porta il marcatore "camofox_stuck": smart-extract salta Camofox per gli URL restanti.
@@ -332,6 +363,7 @@ async function withRecoverableTab(url, fn, { waitMs = 0, maxRetries = 1 } = {}) 
   let recovered = false;
   let goneRetried = false;
   for (let attempt = 0; attempt <= maxRetries + 2; attempt++) {
+    const startedAt = Date.now();
     try {
       tab = await createTrackedTab(url);
       break;
@@ -348,7 +380,7 @@ async function withRecoverableTab(url, fn, { waitMs = 0, maxRetries = 1 } = {}) 
         await ensureBrowser({ forceVerify: true });
         continue;
       }
-      if (isStuckTabError(err) && !recovered && !NO_RECOVERY && await isBrowserStuck()) {
+      if (isStuckTabError(err) && !recovered && !NO_RECOVERY && await isBrowserStuck(failedFast(startedAt) ? url : null)) {
         recovered = true;
         await recoverStuckBrowser();
         continue;
@@ -606,6 +638,7 @@ async function cmdTab(sub, args) {
       let retried = false;
       let recovered = false;
       for (let attempt = 0; attempt <= 2; attempt++) {
+        const startedAt = Date.now();
         try {
           tab = await createTrackedTab(url);
           break;
@@ -616,7 +649,7 @@ async function cmdTab(sub, args) {
             await ensureBrowser({ forceVerify: true });
             continue;
           }
-          if (isStuckTabError(err) && !recovered && !NO_RECOVERY && await isBrowserStuck()) {
+          if (isStuckTabError(err) && !recovered && !NO_RECOVERY && await isBrowserStuck(failedFast(startedAt) ? url : null)) {
             recovered = true;
             await recoverStuckBrowser();
             continue;
