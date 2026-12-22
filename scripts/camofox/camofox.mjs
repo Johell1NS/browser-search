@@ -443,6 +443,8 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
       let snapshotError = null;
       let navInfo = {};
       let pdf = null;
+      let pageChars = 0;
+      let wrongBlock = false;
 
       await withRecoverableTab(url, async (tabId, tab) => {
         navInfo = navStatus(tab);
@@ -471,6 +473,7 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
               parsed = null;
             }
           }
+          if (parsed?.pageChars) pageChars = parsed.pageChars;
           if (parsed?.text) {
             readabilityResult = { title: parsed.title, text: parsed.text, excerpt: parsed.excerpt, length: parsed.length, publishedTime: parsed.publishedTime || null, byline: parsed.byline || null };
             break;
@@ -482,9 +485,15 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
         }
 
         const tooShort = readabilityResult && minChars > 0 && readabilityResult.text.trim().length < minChars;
-        if (!readabilityResult || tooShort) {
-          client.logStep(tooShort
-            ? `Readability troppo corta (< ${minChars}), fallback a snapshot e testo nella stessa tab...`
+        // Meno di 1000 caratteri e meno di un quarto della pagina: di solito Readability ha scelto il blocco
+        // sbagliato (un riquadro laterale). Stessa regola di cloak-fetch.mjs.
+        if (readabilityResult) {
+          const kept = readabilityResult.text.replace(/\s+/g, " ").trim().length;
+          wrongBlock = kept < 1000 && kept * 4 < pageChars;
+        }
+        if (!readabilityResult || tooShort || wrongBlock) {
+          client.logStep(tooShort || wrongBlock
+            ? `Readability troppo corta (${readabilityResult.text.trim().length} caratteri, pagina ${pageChars}), fallback a snapshot e testo nella stessa tab...`
             : "Readability → null, fallback a snapshot e testo nella stessa tab...");
           try {
             snapshotResult = await client.snapshot(tabId);
@@ -502,6 +511,7 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
       if (pdf?.text) item.pdf = pdf;
       else if (pdf) item.pdfError = pdf.error || "nessun testo nel PDF (forse e' una scansione)";
       if (renderedText) item.renderedText = renderedText;
+      if (wrongBlock && renderedText) item.partialReadability = true;
       if (snapshotError) item.snapshotError = snapshotError;
       if (readabilityError) item.readabilityError = readabilityError;
       if (!pdf?.text && !readabilityResult && !snapshotResult && !renderedText) item.error = readabilityError || snapshotError || "nessun contenuto";
