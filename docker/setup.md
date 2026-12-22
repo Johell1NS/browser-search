@@ -22,7 +22,7 @@ docker start camofox-browser 2>/dev/null || docker run -d \
   --tmpfs /home/camofox/.cache \
   --memory 2g \
   --cpus 2 \
-  --pids-limit 200 \
+  --pids-limit 1024 \
   --security-opt no-new-privileges \
   --ulimit core=0 \
   --shm-size=2g \
@@ -129,6 +129,7 @@ engines:
 - **Port binding:** Always use `127.0.0.1:` prefix to bind to localhost only. Never expose to `0.0.0.0`.
 - **API keys:** Use `--env-file .env` instead of `-e` on command line. Keys in command line appear in `ps aux` and shell history.
 - **Resource limits:** `--memory`, `--cpus`, and `--pids-limit` prevent container runaway.
+- **Process limit:** keep `--pids-limit` at 1024. It counts threads too, and Firefox uses many: 130-190 at rest and over 200 on heavy pages, more on CPUs with many cores. With the 200 suggested in earlier versions of this guide the kernel refuses new threads ("fork rejected by pids controller"): tabs crash (`Target crashed`) or hang until the browser is restarted, while `/health` still says ok. To fix an existing container without recreating it: `docker update --pids-limit 1024 camofox-browser` (`bash <skill_dir>/scripts/check.sh` warns when the limit is below 512).
 - **Writable dirs:** `--tmpfs /tmp` and `--tmpfs /home/camofox/.cache` provide writable temp/cache for browser profiles. `--read-only` is intentionally omitted as Camofox needs writable profile storage.
 - **No new privileges:** `--security-opt no-new-privileges` prevents privilege escalation.
 - **Core dumps disabled:** `--ulimit core=0` is essential. Firefox (Camoufox) crashes now and then and restarts by itself; without this flag every crash writes a 10 MB–1.2 GB `core.*` file in `/app` (Docker's `core_pattern=core` and `LimitCORE=infinity`), and over a few months they can fill tens of GB. With `core=0` the browser restarts as before but writes nothing.

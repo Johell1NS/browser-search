@@ -9,6 +9,7 @@ import { detectChallenge, extractState, waitForChallenge } from './challenges.mj
 import { validateUrlWithDns } from './lib/url-validation.mjs';
 import { RateLimiter } from './lib/rate-limiter.mjs';
 import { acquireSession } from './lib/session.mjs';
+import { CLEAN_CLONE_EXPR } from '../camofox/page-clone.mjs';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -267,7 +268,8 @@ async function extractReadability(page) {
   const expr =
     "try { if (window.trustedTypes && !trustedTypes.defaultPolicy) trustedTypes.createPolicy('default', { createHTML: (s) => s }); } catch (e) {}\n" +
     js +
-    ';(() => { const a = new Readability(document.cloneNode(true)).parse(); return a && a.textContent ? { title: a.title || null, text: a.textContent.replace(/\\n{3,}/g, "\\n\\n").trim(), publishedTime: a.publishedTime || null, byline: a.byline || null } : null; })()';
+    `;(() => { const a = new Readability(${CLEAN_CLONE_EXPR}).parse();` +
+    ' return a && a.textContent ? { title: a.title || null, text: a.textContent.replace(/\\n{3,}/g, "\\n\\n").trim(), publishedTime: a.publishedTime || null, byline: a.byline || null } : null; })()';
   try { return await page.evaluate(expr); } catch { return null; }
 }
 
@@ -368,8 +370,10 @@ async function fetchInContext(context, url, opts, existingPage = null) {
       if (art?.publishedTime) meta.publishedTime = art.publishedTime;
       if (art?.byline) meta.byline = art.byline;
       const text = await pageText(page);
-      // Readability that kept less than a quarter of a short page usually picked the wrong block.
-      if (art?.text && (art.text.length >= 1000 || art.text.length * 4 >= text.length)) {
+      // Readability that kept less than 1000 characters and less than a quarter of the page usually picked
+      // the wrong block. Measured without the layout whitespace, which can more than double the length.
+      const size = (t) => t.replace(/\s+/g, ' ').trim().length;
+      if (art?.text && (size(art.text) >= 1000 || size(art.text) * 4 >= size(text))) {
         content = art.text;
       } else {
         content = text;

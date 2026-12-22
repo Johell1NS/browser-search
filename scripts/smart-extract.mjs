@@ -159,8 +159,17 @@ function isErrorPage(text) {
   return ERROR_PATTERNS.some((p) => lower.includes(p));
 }
 
+// Opening words of cookie/consent banners. A short content that starts with them is the banner alone.
+const CONSENT_START = /we value your privacy|abbiamo a cuore la tua privacy|(partners?|partner|third parties|terze parti)\b.{0,80}(store and\/or access|archiviamo e\/o accediamo|(use|utilizziamo) cookies?)/i;
+
+function isConsentOnly(text) {
+  const t = String(text).replace(/\s+/g, ' ').trim();
+  return t.length < 3000 && CONSENT_START.test(t.slice(0, 250));
+}
+
 function isPoorContent(text, minChars) {
   if (isEmptyResult(text)) return 'empty result';
+  if (isConsentOnly(text)) return 'only the cookie/consent banner was read, not the page';
   if (isErrorPage(text)) return `error or challenge page detected (${text.trim().length} chars)`;
   if (typeof text === 'string' && text.trim().length < minChars) return `content too short (${text.trim().length} < ${minChars} chars)`;
   return null;
@@ -319,7 +328,12 @@ async function camofoxRead(url, opts, ctx, steps, start) {
   const snap = snapshotText(item?.snapshot);
   if (snap) candidates.push({ source: 'camofox-snapshot', content: snap });
   const rendered = smartStringify(item?.renderedText);
-  if (rendered) candidates.push({ source: 'camofox-render-text', content: rendered });
+  if (rendered) {
+    const c = { source: 'camofox-render-text', content: rendered, title: item?.readability?.title || '' };
+    // Readability kept a small block of a much longer page: the whole text comes first.
+    if (item?.partialReadability) candidates.unshift(c);
+    else candidates.push(c);
+  }
 
   const title = candidates[0]?.title || '';
   const meta = pageMeta(item?.readability);

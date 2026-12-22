@@ -195,6 +195,11 @@ if [ -n "$HEALTH" ]; then
         if [[ "$SHM_BYTES" =~ ^[0-9]+$ ]] && [ "$SHM_BYTES" -gt 0 ] && [ "$SHM_BYTES" -lt 1073741824 ]; then
             warn "Camofox /dev/shm is $((SHM_BYTES / 1048576)) MB: heavy pages may crash (\"page crashed\"). Recreate the container with --shm-size=2g (docker/setup.md)"
         fi
+        # The limit counts threads: Firefox goes over 200 on heavy pages, then tabs crash or hang. 0, -1 or empty = no limit.
+        PIDS_LIMIT=$(docker inspect "$CAMOFOX_NAME" --format '{{.HostConfig.PidsLimit}}' 2>/dev/null || true)
+        if [[ "$PIDS_LIMIT" =~ ^[0-9]+$ ]] && [ "$PIDS_LIMIT" -gt 0 ] && [ "$PIDS_LIMIT" -lt 512 ]; then
+            warn "Camofox process limit is $PIDS_LIMIT: tabs may crash or hang on heavy pages. Run: docker update --pids-limit 1024 $CAMOFOX_NAME"
+        fi
     fi
 elif [ -n "$CAMOFOX_NAME" ]; then
     fail "Camofox container running ($CAMOFOX_NAME) but API not responding at ${CAMOFOX_URL}"
