@@ -445,7 +445,7 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
       let pdf = null;
       let pageChars = 0;
       let wrongBlock = false;
-      let consentBanner = false;
+      let consentBanner = '';
 
       await withRecoverableTab(url, async (tabId, tab) => {
         navInfo = navStatus(tab);
@@ -488,7 +488,7 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
         const tooShort = readabilityResult && minChars > 0 && readabilityResult.text.trim().length < minChars;
         // Meno di 1000 caratteri e meno di un terzo della pagina: di solito Readability ha scelto il blocco
         // sbagliato (un riquadro laterale). Stessa regola di cloak-fetch.mjs.
-        if (readabilityResult) {
+        if (readabilityResult && !tooShort) {
           const kept = readabilityResult.text.replace(/\s+/g, " ").trim().length;
           wrongBlock = kept < 1000 && kept * 3 < pageChars;
         }
@@ -513,7 +513,7 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
       if (pdf?.text) item.pdf = pdf;
       else if (pdf) item.pdfError = pdf.error || "nessun testo nel PDF (forse e' una scansione)";
       if (renderedText) item.renderedText = renderedText;
-      if (consentBanner) item.consentBanner = true;
+      if (consentBanner) item.consentBanner = consentBanner;
       if (wrongBlock && renderedText) item.partialReadability = true;
       if (snapshotError) item.snapshotError = snapshotError;
       if (readabilityError) item.readabilityError = readabilityError;

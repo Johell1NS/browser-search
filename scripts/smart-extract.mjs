@@ -159,17 +159,20 @@ function isErrorPage(text) {
   return ERROR_PATTERNS.some((p) => lower.includes(p));
 }
 
-// Opening words of cookie/consent banners. A short content that starts with them is the banner alone.
-const CONSENT_START = /we value your privacy|abbiamo a cuore la tua privacy|(partners?|partner|third parties|terze parti)\b.{0,80}(store and\/or access|archiviamo e\/o accediamo|(use|utilizziamo) cookies?)/i;
+// Opening words of cookie/consent banners, for the banners that were not recognized in the page. A short
+// content that starts with them is the banner alone, unless the page is itself a cookie or privacy policy.
+const CONSENT_START = /we value your privacy|abbiamo a cuore la tua privacy|partners?\b.{0,80}(store and\/or access|archiviamo e\/o accediamo)|\bnoi e terze parti selezionate utilizziamo cookie/i;
+const POLICY_URL = /privacy|cookie|consent|gdpr/i;
 
-function isConsentOnly(text) {
+function isConsentOnly(text, url) {
+  if (POLICY_URL.test(url || '')) return false;
   const t = String(text).replace(/\s+/g, ' ').trim();
   return t.length < 3000 && CONSENT_START.test(t.slice(0, 250));
 }
 
-function isPoorContent(text, minChars) {
+function isPoorContent(text, minChars, url) {
   if (isEmptyResult(text)) return 'empty result';
-  if (isConsentOnly(text)) return 'only the cookie/consent banner was read, not the page';
+  if (isConsentOnly(text, url)) return 'only the cookie/consent banner was read, not the page';
   if (isErrorPage(text)) return `error or challenge page detected (${text.trim().length} chars)`;
   if (typeof text === 'string' && text.trim().length < minChars) return `content too short (${text.trim().length} < ${minChars} chars)`;
   return null;
@@ -232,6 +235,19 @@ function pageMeta(m) {
 function snapshotText(s) {
   if (!s) return null;
   return typeof s === 'string' ? s : (s.text || s.snapshot || JSON.stringify(s));
+}
+
+// Snapshot lines whose words are all in the consent banner are left out. The rest stays: the snapshot
+// also sees the iframes, which the rendered text does not.
+function withoutBanner(snap, banner) {
+  if (!snap || !banner) return snap;
+  const flat = (t) => t.replace(/\s+/g, ' ').trim();
+  const b = flat(banner);
+  const kept = snap.split('\n').filter((line) => {
+    const said = flat(line.replace(/^\s*- \/url:.*$/, '').replace(/^\s*- [\w-]+/, '').replace(/\[[^\]]*\]/g, '').replace(/^[\s:"]+|[\s:"]+$/g, ''));
+    return said && !b.includes(said);
+  });
+  return kept.join('\n');
 }
 
 // Camofox stuck and the restart in camofox.mjs did not help: the remaining URLs skip Camofox.
@@ -325,9 +341,8 @@ async function camofoxRead(url, opts, ctx, steps, start) {
     });
   }
   if (item?.readability?.text) candidates.push({ source: 'camofox-readability', content: item.readability.text, title: item.readability.title || '' });
-  const snap = snapshotText(item?.snapshot);
-  // The snapshot still has the consent banner in it: when there is one, only the rendered text is used.
-  if (snap && !item?.consentBanner) candidates.push({ source: 'camofox-snapshot', content: snap });
+  const snap = withoutBanner(snapshotText(item?.snapshot), item?.consentBanner);
+  if (snap) candidates.push({ source: 'camofox-snapshot', content: snap });
   const rendered = smartStringify(item?.renderedText);
   if (rendered) {
     const c = { source: 'camofox-render-text', content: rendered, title: item?.readability?.title || '' };
@@ -340,7 +355,7 @@ async function camofoxRead(url, opts, ctx, steps, start) {
   const meta = pageMeta(item?.readability);
   let reason = s1.reason || item?.error || (item?.consentBanner ? 'only the cookie/consent banner was read, not the page' : 'no content');
   for (const c of candidates) {
-    const poor = isPoorContent(c.content, opts.minChars);
+    const poor = isPoorContent(c.content, opts.minChars, url);
     if (!poor) {
       const r = finish(url, steps, start, ctx, { ok: true, content: c.content, chars: c.content.length, title, ...meta, source: c.source });
       if (c.pdf) {
@@ -435,7 +450,7 @@ async function processCloak(urls, opts) {
       ? (it.exprError ? `expression failed: ${it.exprError}`
         : it.exprEmpty ? 'expression returned nothing: check the selector, or the element is not on the page (login, age gate, consent wall)'
         : isErrorPage(it.content) ? 'error or challenge page detected via --expr' : null)
-      : isPoorContent(it.content, opts.minChars);
+      : isPoorContent(it.content, opts.minChars, url);
     if (poor && it.pdf) {
       poor = 'PDF: CloakBrowser (Chromium) cannot read the text of a PDF; read it without --fallback, Camofox reads the whole document';
     }

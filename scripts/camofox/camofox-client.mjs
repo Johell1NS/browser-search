@@ -248,7 +248,7 @@ async function readability(tabId) {
 // Rendered text of the page without the consent banner: { text, banner }.
 async function pageText(tabId) {
   const res = await evaluate(tabId, `JSON.stringify(${PAGE_TEXT_EXPR})`);
-  return res?.result ? JSON.parse(res.result) : { text: null, banner: false };
+  return res?.result ? JSON.parse(res.result) : { text: null, banner: '' };
 }
 
 export {
