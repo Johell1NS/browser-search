@@ -46,8 +46,8 @@ BEHAVIOR:
     A PDF is read from the browser's PDF viewer, every page (source "camofox-pdf").
   - Every URL that fails is retried automatically with CloakBrowser, all in one browser.
     With --expr only URLs that look blocked (HTTP >= 400, error page, page not loaded)
-    are retried, and CloakBrowser evaluates the same expression: an empty expression on
-    a loaded page is a selector problem.
+    are retried, and CloakBrowser evaluates the same expression. On a loaded page null or
+    '' is a failure (check the selector); an empty list is a valid result with a "warning".
   - Camofox is checked before the first URL (a test tab must open). If it does not
     respond, or a URL times out and the check then fails, the remaining URLs go straight
     to CloakBrowser ("warnings" in the output says so).
@@ -110,6 +110,15 @@ function isEmptyResult(v) {
   if (typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 0) return true;
   return false;
 }
+
+// An empty list or object (also as a JSON string): the expression ran and found zero elements. Unlike
+// null or '' it can be the right answer, e.g. an API with no results.
+function isEmptyList(v) {
+  if (typeof v === 'string') return ['[]', '{}'].includes(v.trim());
+  return v != null && typeof v === 'object' && Object.keys(v).length === 0;
+}
+
+const EMPTY_LIST_WARNING = 'the expression returned an empty list (0 elements): normal if the page or API has no results; if you expected some, check the selector, or the elements may need a login or a consent click';
 
 function smartStringify(v) {
   if (v == null) return null;
@@ -287,8 +296,14 @@ function finish(url, steps, start, ctx, fields) {
 
 async function camofoxExpr(url, opts, ctx, steps, start) {
   const t = Math.min(opts.timeout, 30000);
+  let emptyList = null;
   const tryResult = (tool, res) => {
     const v = res.data?.result;
+    if (!res.failed && isEmptyList(v)) {
+      emptyList = smartStringify(v);
+      steps.push({ tool, ok: false, reason: 'empty list (0 elements)', elapsedMs: res.elapsedMs });
+      return null;
+    }
     steps.push({ tool, ok: !res.failed && !isEmptyResult(v), reason: res.reason, elapsedMs: res.elapsedMs });
     if (res.failed || isEmptyResult(v)) return null;
     const str = smartStringify(v);
@@ -303,11 +318,17 @@ async function camofoxExpr(url, opts, ctx, steps, start) {
   if (str !== null) return finish(url, steps, start, ctx, { ok: true, content: str, chars: str.length, source: 'camofox-evaluate' });
 
   // Second try in a tab left open for a moment, for pages that render late.
+  let challenged = false;
   const open = await run(CAMOFOX, ['tab', 'open', url, '--wait'], { timeout: t, env: CHILD_ENV });
   const v2 = httpStatusOf(open.data); if (v2 !== null) ctx.httpStatus = v2;
   if (open.data?.tabId) {
     const s2 = await run(CAMOFOX, ['tab', 'evaluate', open.data.tabId, opts.expr], { timeout: 15000, env: CHILD_ENV });
     s2.elapsedMs += open.elapsedMs;
+    // An empty list is accepted only if the page is not a block or challenge page served with HTTP 200.
+    if (!s2.failed && isEmptyList(s2.data?.result)) {
+      const page = await run(CAMOFOX, ['tab', 'evaluate', open.data.tabId, "document.body ? document.body.innerText.trim().slice(0, 3000) : ''"], { timeout: 5000, env: CHILD_ENV });
+      challenged = isErrorPage(page.data?.result);
+    }
     await run(CAMOFOX, ['tab', 'close', open.data.tabId], { timeout: 5000, env: CHILD_ENV });
     str = tryResult('camofox-tab', s2);
     if (str !== null) return finish(url, steps, start, ctx, { ok: true, content: str, chars: str.length, source: 'camofox-tab' });
@@ -315,10 +336,15 @@ async function camofoxExpr(url, opts, ctx, steps, start) {
     steps.push({ tool: 'camofox-tab', ok: false, reason: open.reason || 'tab open failed', elapsedMs: open.elapsedMs });
   }
   const last = smartStringify(s1.data?.result ?? null);
-  const loaded = ctx.httpStatus !== null && ctx.httpStatus < 400;
+  const loaded = ctx.httpStatus !== null && ctx.httpStatus < 400 && !challenged;
+  if (loaded && emptyList !== null) {
+    const step = steps.findLast((s) => s.reason === 'empty list (0 elements)');
+    step.ok = true;
+    return finish(url, steps, start, ctx, { ok: true, content: emptyList, chars: emptyList.length, source: step.tool, warning: EMPTY_LIST_WARNING });
+  }
   return finish(url, steps, start, ctx, {
     ok: false, content: last, chars: last?.length || 0, source: 'camofox',
-    reason: loaded ? 'expression returned nothing on a loaded page: check the selector' : 'Camofox could not evaluate the expression',
+    reason: challenged ? 'error or challenge page detected' : loaded ? 'expression returned nothing on a loaded page: check the selector' : 'Camofox could not evaluate the expression',
     blocked: !loaded || isErrorPage(last),
   });
 }
@@ -449,7 +475,8 @@ async function processCloak(urls, opts) {
     let poor = opts.expr
       ? (it.exprError ? `expression failed: ${it.exprError}`
         : it.exprEmpty ? 'expression returned nothing: check the selector, or the element is not on the page (login, age gate, consent wall)'
-        : isErrorPage(it.content) ? 'error or challenge page detected via --expr' : null)
+        : isErrorPage(it.content) ? 'error or challenge page detected via --expr'
+        : isEmptyList(it.content) && (it.httpStatus >= 400 || (it.challenge && !it.challengeResolved)) ? 'empty list on an error or challenge page' : null)
       : isPoorContent(it.content, opts.minChars, url);
     if (poor && it.pdf) {
       poor = 'PDF: CloakBrowser (Chromium) cannot read the text of a PDF; read it without --fallback, Camofox reads the whole document';
@@ -464,6 +491,7 @@ async function processCloak(urls, opts) {
     // Only an unresolved challenge is reported: a passed one is no news.
     if (it.challenge && !it.challengeResolved) r.challenge = { ...it.challenge, resolved: false };
     if (poor) r.reason = poor;
+    else if (opts.expr && isEmptyList(it.content)) r.warning = EMPTY_LIST_WARNING;
     return r;
   });
 }

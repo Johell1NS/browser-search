@@ -5,6 +5,7 @@ import { dirname, join, basename } from "node:path";
 import { tmpdir, homedir } from "node:os";
 import { execSync } from "node:child_process";
 import * as client from "./camofox-client.mjs";
+import { domToText } from "./page-clone.mjs";
 
 const subcommand = process.argv[2];
 // Container restarted when the browser cannot recover by itself.
@@ -529,7 +530,7 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
 async function cmdEvaluate(url, expression) {
   await ensureBrowser();
   const item = await withRecoverableTab(url, async (tabId, tab) => {
-    const res = await client.evaluate(tabId, expression);
+    const res = await client.evaluate(tabId, domToText(expression));
     return { url, result: res?.result ?? null, ...navStatus(tab) };
   }, { waitMs: 1000 });
   ok(item);
@@ -631,7 +632,7 @@ async function cmdTab(sub, args) {
     case "evaluate": {
       if (args.length < 2) usage();
       const [tabId, ...exprParts] = args;
-      const res = await client.evaluate(tabId, exprParts.join(" "));
+      const res = await client.evaluate(tabId, domToText(exprParts.join(" ")));
       ok({ result: res?.result ?? null });
       return;
     }

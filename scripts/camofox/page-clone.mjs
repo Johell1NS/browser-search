@@ -1,4 +1,4 @@
-// Page expressions shared by Camofox and CloakBrowser that leave out the cookie/consent banner.
+// Page expressions shared by Camofox and CloakBrowser: text without the cookie/consent banner, and --expr.
 // A banner can hold more text than the page around it, and Readability then returns the banner as if it
 // were the article. The page itself is never modified.
 // Banners: the containers of the common consent tools, and other boxes only when everything says so
@@ -62,3 +62,23 @@ export const PAGE_TEXT_EXPR = `(() => {
   } catch (e) {}
   return { text, banner };
 })()`;
+
+// A user expression (--expr) wrapped so that DOM elements come back as their text, alone or in a list:
+// a DOM node cannot leave the page (Camofox returns "ref: <Node>" for it). Code that is not a single
+// expression (statements, top-level await, a syntax error) is returned as given. It is only parsed here,
+// never run.
+export function domToText(expr) {
+  const code = String(expr).replace(/[;\s]+$/, '');
+  try { new Function(`return (${code}\n)`); } catch { return expr; }
+  return `(() => {
+  const text = (n) => (n && n.nodeType === 1 ? (n.innerText || n.textContent || '').trim() : n);
+  const convert = (v) => {
+    if (!v || typeof v !== 'object') return v;
+    if (v.nodeType === 1) return text(v);
+    if (Array.isArray(v) || /NodeList|HTMLCollection/.test(Object.prototype.toString.call(v))) return Array.from(v, text);
+    return v;
+  };
+  const v = (${code}\n);
+  return v && typeof v.then === 'function' ? v.then(convert) : convert(v);
+})()`;
+}
