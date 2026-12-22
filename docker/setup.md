@@ -9,6 +9,7 @@ Containers are configured to start automatically on boot (`--restart unless-stop
 # SearXNG (via docker-compose)
 # Follow: https://docs.searxng.org/admin/installation-docker.html
 # In searxng/.env set SEARXNG_HOST=127.0.0.1 so :8080 is not exposed on 0.0.0.0
+# In settings.yml enable the JSON output (required, see "SearXNG configuration" below)
 cd <searxng-directory> && docker compose up -d
 
 # Camofox (official GHCR image)
@@ -37,6 +38,91 @@ docker start camofox-browser 2>/dev/null || docker run -d \
 > **Windows / Git Bash:** prefix the command with `MSYS_NO_PATHCONV=1` (`MSYS_NO_PATHCONV=1 docker run -d ...`), otherwise `/tmp` and the other container paths are rewritten as Windows paths (e.g. `C:/Program Files/Git/tmp`) and Docker rejects them with `invalid mount path`. Not needed on Linux/macOS or in PowerShell.
 
 > Some kernels (e.g. Raspberry Pi OS with `cgroup_disable=memory`) have no memory cgroup: Docker then ignores `--memory` and warns "No memory limit support". That is harmless: the Camofox server also has an internal RSS threshold (1500 MB) that restarts the browser.
+
+## SearXNG configuration
+
+SearXNG reads `settings.yml` from the folder mounted on `/etc/searxng` (`core-config` in the official Docker setup). Restart the container after every change.
+
+**Required.** By default the JSON output is off and `searxng.mjs` fails with `HTTP 403`:
+
+```yaml
+use_default_settings: true
+server:
+  secret_key: "<random>"   # e.g. openssl rand -hex 32; never reuse someone else's
+  limiter: false           # local instance: the limiter would block the script's JSON requests
+search:
+  formats: [html, json]
+```
+
+**Optional: shorter suspensions.** With the defaults, an engine that answers with a Cloudflare CAPTCHA stays off for 15 days and one with a reCAPTCHA for 7 days. For a personal instance a few hours are enough. Add under `search:`:
+
+```yaml
+  suspended_times:
+    cf_SearxEngineCaptcha: 7200
+    cf_SearxEngineAccessDenied: 3600
+    recaptcha_SearxEngineCaptcha: 3600
+```
+
+**Optional: more engines.** Many engines are off by default. This is a tested selection to choose from; more engines spread the load, so a single suspended one matters less. If SearXNG drops an engine in a later version, remove its line:
+
+```yaml
+engines:
+  - {name: anaconda, disabled: false}
+  - {name: ansa, disabled: false}
+  - {name: bing, disabled: false}
+  - {name: bitbucket, disabled: false}
+  - {name: bitchute, disabled: false}
+  - {name: caddy.community, disabled: false}
+  - {name: codeberg, disabled: false}
+  - {name: crates.io, disabled: false}
+  - {name: crossref, disabled: false}
+  - {name: discuss.python, disabled: false}
+  - {name: duden, disabled: false}
+  - {name: emojipedia, disabled: false}
+  - {name: gitea.com, disabled: false}
+  - {name: gitlab, disabled: false}
+  - {name: goodreads, disabled: false}
+  - {name: hackernews, disabled: false}
+  - {name: hex, disabled: false}
+  - {name: huggingface, disabled: false}
+  - {name: jisho, disabled: false}
+  - {name: lib.rs, disabled: false}
+  - {name: lobste.rs, disabled: false}
+  - {name: metacpan, disabled: false}
+  - {name: mozhi, disabled: false}
+  - {name: npm, disabled: false}
+  - {name: ollama, disabled: false}
+  - {name: openalex, disabled: false}
+  - {name: openlibrary, disabled: false}
+  - {name: openmeteo, disabled: false}
+  - {name: openrepos, disabled: false}
+  - {name: packagist, disabled: false}
+  - {name: pi-hole.community, disabled: false}
+  - {name: pkg.go.dev, disabled: false}
+  - {name: pub.dev, disabled: false}
+  - {name: quark, disabled: false}
+  - {name: qwant, disabled: false}
+  - {name: rubygems, disabled: false}
+  - {name: seznam, disabled: false}
+  - {name: sogou, disabled: false}
+  - {name: sourcehut, disabled: false}
+  - {name: tmdb, disabled: false}
+  - {name: uxwing, disabled: false}
+  - {name: voidlinux, disabled: false}
+  - {name: wiby, disabled: false}
+  - {name: wikibooks, disabled: false}
+  - {name: wikiquote, disabled: false}
+  - {name: wikisource, disabled: false}
+  - {name: wikispecies, disabled: false}
+  - {name: wikiversity, disabled: false}
+  - {name: wikivoyage, disabled: false}
+  - {name: wolframalpha, disabled: false}
+  - {name: yacy, disabled: false}
+  - {name: yahoo, disabled: false}
+  - {name: yandex, disabled: false}
+```
+
+**Optional: container limits.** SearXNG runs well with 1 GB of memory, 200 processes, `/tmp` as tmpfs and `no-new-privileges` (in a compose file: `mem_limit`, `pids_limit`, `tmpfs`, `security_opt`).
 
 ## Security Notes
 
@@ -91,4 +177,4 @@ If the port cannot be freed, recreate the container on another host port (e.g. `
 
 ### SearXNG engines suspended
 
-SearXNG suspends an engine after a CAPTCHA or a "too many requests" answer, for a time set by `search.suspended_times` in `settings.yml` (by default one hour for too many requests, one day for a CAPTCHA). While engines are suspended, more queries only return fewer results: `searxng.mjs` says so in `warning` and suggests engines that are still answering. Enabling more web engines in `settings.yml` (e.g. `startpage`, `mojeek`, `google`) spreads the load so a single suspended engine matters less.
+SearXNG suspends an engine after a CAPTCHA or a "too many requests" answer, for a time set by `search.suspended_times` in `settings.yml` (by default 3 minutes for too many requests, one hour for a CAPTCHA, 7 to 15 days for a reCAPTCHA or Cloudflare one). While engines are suspended, more queries only return fewer results: `searxng.mjs` says so in `warning` and suggests engines that are still answering. Shorter times and more engines help: see "SearXNG configuration" above.
