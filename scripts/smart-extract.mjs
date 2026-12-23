@@ -382,7 +382,7 @@ async function camofoxRead(url, opts, ctx, steps, start) {
   const rendered = smartStringify(item?.renderedText);
   if (rendered) {
     const c = { source: 'camofox-render-text', content: rendered, title: item?.readability?.title || '' };
-    // Readability kept a small block of a much longer page: the whole text comes first.
+    // Readability kept a small block of a much longer page, or lost some paragraphs: the fuller text comes first.
     if (item?.partialReadability) candidates.unshift(c);
     else candidates.push(c);
   }
