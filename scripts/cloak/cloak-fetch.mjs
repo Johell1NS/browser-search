@@ -14,6 +14,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { readFileSync } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
 
 const SKILL_DIR_CLOAK = (() => {
   try {
@@ -289,6 +290,57 @@ async function pageText(page) {
   return page.evaluate(() => document.body?.innerText || '').catch(() => '');
 }
 
+// A URL that Chromium downloads instead of showing (application/octet-stream, "attachment"...) can still be
+// a text file: JSON, CSV, a list. Bigger files are not read.
+const FILE_MAX_BYTES = 5 * 1024 * 1024;
+
+// Text of a downloaded file, or null when it is binary.
+function fileText(buf, contentType) {
+  if (buf.subarray(0, 5).toString('latin1') === '%PDF-') return null;
+  const decode = (enc, fatal) => { try { return new TextDecoder(enc, { fatal }).decode(buf); } catch { return null; } };
+  const bom = buf[0] === 0xff && buf[1] === 0xfe ? 'utf-16le' : buf[0] === 0xfe && buf[1] === 0xff ? 'utf-16be' : null;
+  const charset = /charset=["']?([\w-]+)/i.exec(contentType || '')?.[1];
+  const text = (bom && decode(bom, false)) ?? decode('utf-8', true) ?? (charset && decode(charset, false)) ?? decode('windows-1252', false);
+  // Control characters other than tab, newlines, form feed and escape: not a text.
+  return text === null || /[\x00-\x08\x0b\x0e-\x1a\x1c-\x1f]/.test(text) ? null : text;
+}
+
+// Opens the text of the downloaded file in the page, at its own URL and without a second request to the
+// site: from here on it is read like any other page, --expr included. Returns the new response.
+async function openDownloadedText(page, downloading, docResponse, timeoutMs) {
+  const why = (detail) => new Error(`file download: the site sends this URL as a file, not as a page (${detail})`);
+  const mb = (n) => `${(n / 1024 / 1024).toFixed(1)} MB`;
+  // The event comes just after goto() has failed.
+  const download = await withTimeout(downloading, 5000, 'download').catch(() => null);
+  if (!download) throw why('it could not be saved');
+  const name = download.suggestedFilename();
+  const headers = docResponse?.headers?.() || {};
+  const tooBig = (n) => why(`${name}, ${mb(n)}: files over ${mb(FILE_MAX_BYTES)} are not read`);
+  try {
+    const declared = Number(headers['content-length']);
+    if (declared > FILE_MAX_BYTES) throw tooBig(declared);
+    const path = await withTimeout(download.path(), timeoutMs, 'download').catch((err) => {
+      throw why(`${name}: ${String(err?.message || err).split('\n')[0]}`);
+    });
+    const { size } = await stat(path);
+    if (size > FILE_MAX_BYTES) throw tooBig(size);
+    const text = fileText(await readFile(path), headers['content-type']);
+    if (text === null) throw why(`${name}, ${size} bytes: not a text file`);
+    const serve = (route) => (route.request().isNavigationRequest()
+      ? route.fulfill({
+        status: docResponse?.status?.() ?? 200,
+        headers: { 'content-type': 'text/plain; charset=utf-8', 'x-content-type-options': 'nosniff' },
+        body: text,
+      })
+      : route.abort());
+    await page.route('**/*', serve);
+    return await page.goto(download.url(), { waitUntil: 'domcontentloaded', timeout: 15000 });
+  } finally {
+    // Stops a download still running (too big or too slow); a finished one is not affected.
+    await withTimeout(download.cancel(), 2000, 'cancel').catch(() => {});
+  }
+}
+
 // Loads one URL in an existing context and returns the result object.
 async function fetchInContext(context, url, opts, existingPage = null) {
   if (!opts.unsafe) {
@@ -306,8 +358,11 @@ async function fetchInContext(context, url, opts, existingPage = null) {
       try { if (r.request().isNavigationRequest() && r.frame() === page.mainFrame()) docResponse = r; } catch {}
     };
     page.on('response', onResponse);
+    // Resolves only if the URL turns out to be a file to download.
+    const downloading = new Promise((resolve) => { page.once('download', resolve); });
     let navResponse;
     let partialLoad = false;
+    let downloaded = false;
     try {
       navResponse = await withTimeout(
         page.goto(url, { waitUntil: 'domcontentloaded', timeout: opts.timeout }),
@@ -317,11 +372,17 @@ async function fetchInContext(context, url, opts, existingPage = null) {
     } catch (err) {
       // Heavy pages can show their whole text long before "domcontentloaded" fires (a slow
       // deferred script holds it): when the page already has text, read it instead of failing.
-      if (!/timeout|timed out/i.test(String(err?.message || err))) throw err;
-      const loaded = await withTimeout(pageText(page), 5000, 'text').catch(() => '');
-      if (loaded.trim().length < PARTIAL_MIN_CHARS) throw err;
-      partialLoad = true;
-      navResponse = docResponse;
+      const message = String(err?.message || err);
+      if (/Download is starting/.test(message)) {
+        navResponse = await openDownloadedText(page, downloading, docResponse, Math.max(5000, opts.timeout - (Date.now() - start)));
+        downloaded = true;
+      } else {
+        if (!/timeout|timed out/i.test(message)) throw err;
+        const loaded = await withTimeout(pageText(page), 5000, 'text').catch(() => '');
+        if (loaded.trim().length < PARTIAL_MIN_CHARS) throw err;
+        partialLoad = true;
+        navResponse = docResponse;
+      }
     } finally {
       page.off('response', onResponse);
     }
@@ -393,6 +454,7 @@ async function fetchInContext(context, url, opts, existingPage = null) {
       ...(exprError ? { exprError } : {}),
       ...meta,
       ...(partialLoad ? { partialLoad: true } : {}),
+      ...(downloaded ? { download: true } : {}),
       retries: 0,
       elapsedMs: Date.now() - start,
     };
@@ -463,6 +525,11 @@ async function fetchWithRetry(getBrowser, url, opts, limiter) {
   throw lastErr;
 }
 
+// On a pipe a long output is written in pieces: process.exit() before the last one would cut the JSON.
+function printJson(obj) {
+  return new Promise((resolve) => { process.stdout.write(JSON.stringify(obj) + '\n', () => resolve()); });
+}
+
 async function main() {
   const opts = parseArgs();
   const limiter = opts.noRateLimit ? null : new RateLimiter();
@@ -491,7 +558,7 @@ async function main() {
   if (opts.urls.length === 1) {
     try {
       const result = await fetchWithRetry(getBrowser, opts.urls[0], opts, limiter);
-      process.stdout.write(JSON.stringify(result) + '\n');
+      await printJson(result);
       await closeBrowser();
       process.exit(0);
     } catch (err) {
@@ -520,7 +587,7 @@ async function main() {
   };
   await Promise.all(Array.from({ length: Math.min(opts.concurrency, opts.urls.length) }, worker));
   await closeBrowser();
-  process.stdout.write(JSON.stringify({ results }) + '\n');
+  await printJson({ results });
   process.exit(results.some(r => !r.error) ? 0 : 1);
 }
 
