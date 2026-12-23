@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CLEAN_CLONE_EXPR, PAGE_TEXT_EXPR } from "./page-clone.mjs";
+import { CLEAN_CLONE_EXPR, PAGE_TEXT_EXPR, FULLER_TEXT_FN } from "./page-clone.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -241,7 +241,8 @@ async function readability(tabId) {
     js +
     `; var a = new Readability(${CLEAN_CLONE_EXPR}).parse();` +
     `var pageChars = ${PAGE_TEXT_EXPR}.text` + ".replace(/\\s+/g, ' ').trim().length;" +
-    'JSON.stringify({pageChars: pageChars, title: a?.title || null, text: a?.textContent || null, excerpt: a?.excerpt || null, length: a?.length || 0, publishedTime: a?.publishedTime || null, byline: a?.byline || null})';
+    `var fuller = ${FULLER_TEXT_FN}(a?.textContent);` +
+    'JSON.stringify({pageChars: pageChars, fuller: fuller, title: a?.title || null, text: a?.textContent || null, excerpt: a?.excerpt || null, length: a?.length || 0, publishedTime: a?.publishedTime || null, byline: a?.byline || null})';
   return evaluate(tabId, expression);
 }
 

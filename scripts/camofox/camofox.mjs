@@ -478,6 +478,7 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
       let pdf = null;
       let pageChars = 0;
       let wrongBlock = false;
+      let partial = false;
       let consentBanner = '';
 
       await withRecoverableTab(url, async (tabId, tab) => {
@@ -488,6 +489,7 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
           return;
         }
         if (pdf) client.logStep(`PDF senza testo leggibile (${pdf.error || "nessun testo"}), passo a Readability`);
+        let fuller = null;
         const maxAttempts = 2;
         for (let attempt = 1; attempt <= maxAttempts; attempt++) {
           client.logStep(`Readability tentativo ${attempt}/${maxAttempts}...`);
@@ -508,6 +510,7 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
             }
           }
           if (parsed?.pageChars) pageChars = parsed.pageChars;
+          if (parsed?.fuller) fuller = parsed.fuller;
           if (parsed?.text) {
             readabilityResult = { title: parsed.title, text: parsed.text, excerpt: parsed.excerpt, length: parsed.length, publishedTime: parsed.publishedTime || null, byline: parsed.byline || null };
             break;
@@ -539,6 +542,11 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
             renderedText = t.text;
             consentBanner = t.banner;
           } catch { /* il testo e' solo un ulteriore fallback */ }
+        } else if (fuller) {
+          // Readability ha perso dei paragrafi dell'articolo: vale il testo che li contiene tutti.
+          client.logStep(`Readability incompleta (mancano ${fuller.lost} caratteri di testo), uso il testo del contenuto principale`);
+          renderedText = fuller.text;
+          partial = true;
         }
       }, { waitMs: 2000 });
 
@@ -547,7 +555,7 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
       else if (pdf) item.pdfError = pdf.error || "nessun testo nel PDF (forse e' una scansione)";
       if (renderedText) item.renderedText = renderedText;
       if (consentBanner) item.consentBanner = consentBanner;
-      if (wrongBlock && renderedText) item.partialReadability = true;
+      if ((wrongBlock || partial) && renderedText) item.partialReadability = true;
       if (snapshotError) item.snapshotError = snapshotError;
       if (readabilityError) item.readabilityError = readabilityError;
       if (!pdf?.text && !readabilityResult && !snapshotResult && !renderedText) item.error = readabilityError || snapshotError || "nessun contenuto";

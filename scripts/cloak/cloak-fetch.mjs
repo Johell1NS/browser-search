@@ -9,7 +9,7 @@ import { detectChallenge, extractState, waitForChallenge } from './challenges.mj
 import { validateUrlWithDns } from './lib/url-validation.mjs';
 import { RateLimiter } from './lib/rate-limiter.mjs';
 import { acquireSession } from './lib/session.mjs';
-import { CLEAN_CLONE_EXPR, PAGE_TEXT_EXPR, domToText } from '../camofox/page-clone.mjs';
+import { CLEAN_CLONE_EXPR, PAGE_TEXT_EXPR, FULLER_TEXT_FN, domToText } from '../camofox/page-clone.mjs';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -269,7 +269,7 @@ async function extractReadability(page) {
     "try { if (window.trustedTypes && !trustedTypes.defaultPolicy) trustedTypes.createPolicy('default', { createHTML: (s) => s }); } catch (e) {}\n" +
     js +
     `;(() => { const a = new Readability(${CLEAN_CLONE_EXPR}).parse();` +
-    ' return a && a.textContent ? { title: a.title || null, text: a.textContent.replace(/\\n{3,}/g, "\\n\\n").trim(), publishedTime: a.publishedTime || null, byline: a.byline || null } : null; })()';
+    ' return a && a.textContent ? { title: a.title || null, text: a.textContent.replace(/\\n{3,}/g, "\\n\\n").trim(), fuller: ' + `${FULLER_TEXT_FN}(a.textContent)` + ', publishedTime: a.publishedTime || null, byline: a.byline || null } : null; })()';
   try { return await page.evaluate(expr); } catch { return null; }
 }
 
@@ -367,7 +367,9 @@ async function fetchInContext(context, url, opts, existingPage = null) {
       // the wrong block. Measured without the layout whitespace, which can more than double the length.
       const size = (t) => t.replace(/\s+/g, ' ').trim().length;
       if (art?.text && (size(art.text) >= 1000 || size(art.text) * 3 >= size(text))) {
-        content = art.text;
+        // Paragraphs of the article missing from it: the text that holds them all is used.
+        content = art.fuller?.text || art.text;
+        if (art.fuller) format = 'text';
       } else {
         content = text;
         format = 'text';
