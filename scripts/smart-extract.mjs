@@ -458,6 +458,8 @@ async function processCloak(urls, opts) {
   // Half the per-URL budget: --timeout raises it for slow pages (default 60000 → 30 s).
   const nav = Math.floor(opts.timeout / 2);
   const args = [...urls, '--format', 'readability', '--wait', String(opts.wait), '--timeout', String(nav), '--concurrency', String(conc)];
+  // cloak-fetch cuts at 100000 characters by default: here the only limit is the one asked for (see cut()).
+  args.push('--max-chars', String(opts.maxChars || Number.MAX_SAFE_INTEGER));
   if (opts.expr) args.push('--expr', opts.expr);
   if (opts.verbose) args.push('--verbose');
   const rounds = Math.ceil(urls.length / conc);
@@ -480,7 +482,6 @@ async function processCloak(urls, opts) {
     const step = { tool: 'cloak', ok: false, reason: null, elapsedMs: it?.elapsedMs ?? res.elapsedMs };
     if (!it || it.error) {
       step.reason = it?.error || globalReason;
-      if (/Download is starting/.test(step.reason || '')) step.reason = 'file download: the site sends this URL as a file, not as a page';
       return { url, ok: false, content: null, chars: 0, reason: step.reason, source: 'cloak', steps: [step] };
     }
     let poor = opts.expr
@@ -488,7 +489,8 @@ async function processCloak(urls, opts) {
         : it.exprEmpty ? 'expression returned nothing: check the selector, or the element is not on the page (login, age gate, consent wall)'
         : isErrorPage(it.content) ? 'error or challenge page detected via --expr'
         : isEmptyList(it.content) && (it.httpStatus >= 400 || (it.challenge && !it.challengeResolved)) ? 'empty list on an error or challenge page' : null)
-      : isPoorContent(it.content, opts.minChars, url);
+      // A downloaded text file is read whole: a short one is just a short file.
+      : isPoorContent(it.content, it.download ? 1 : opts.minChars, url);
     if (poor && it.pdf) {
       poor = 'PDF: CloakBrowser (Chromium) cannot read the text of a PDF; read it without --fallback, Camofox reads the whole document';
     }
