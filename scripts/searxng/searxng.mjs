@@ -7,6 +7,10 @@ const SEARXNG_BASE = (process.env.SEARXNG_URL || "http://127.0.0.1:8080")
   .replace(/\/search$/, "");
 const TIMEOUT_MS = Number(process.env.SEARXNG_TIMEOUT_MS) || 30000;
 const DEFAULT_LIMIT = 20;
+// Many shell tools hide or cut an output longer than about 30,000 characters: queries without an
+// explicit --limit return fewer results (never below MIN_LIMIT) to keep the whole output below this size.
+const MAX_CHARS = 28000;
+const MIN_LIMIT = 5;
 const subcommand = process.argv[2];
 
 function usage() {
@@ -26,7 +30,8 @@ Flags per "search":
   --time-range <range>       time_range (day, week, month, year)
   --engines <csv>            Restringe a motori specifici (default: tutti gli abilitati)
   --page <n>                 Numero pagina (default: 1)
-  --limit <n>                Massimo risultati per query (default: 20, 0 = tutti)
+  --limit <n>                Massimo risultati per query (0 = tutti; default: 20, o meno
+                             se l'uscita supera 28000 caratteri)
 
 Variabili d'ambiente:
   SEARXNG_URL <url>          Indirizzo di SearXNG (default: http://127.0.0.1:8080)
@@ -290,15 +295,16 @@ function mapResult(r) {
     url: r.url,
     snippet: r.content,
     engine: r.engine,
-    category: r.category,
-    publishedDate: r.publishedDate || r.pubdate || null,
   };
+  const isMedia = /^(images|videos)$/.test(r.category || "") || r.iframe_src || r.length;
   const extra = {
+    category: r.category === "general" ? undefined : r.category,
+    publishedDate: r.publishedDate || r.pubdate,
     engines: r.engines?.length > 1 ? r.engines : undefined,
     img_src: r.img_src,
     thumbnail_src: r.thumbnail_src,
     resolution: r.resolution,
-    thumbnail: r.thumbnail,
+    thumbnail: isMedia ? r.thumbnail : undefined,
     length: r.length,
     iframe_src: r.iframe_src,
     author: r.author,
@@ -339,26 +345,39 @@ async function cmdSearch() {
     results.push(await searchOne(groups[i].query, groups[i].flags));
   }
 
-  // Multi-query: a URL already returned by an earlier query is dropped from later ones
-  // (counted in "duplicates_removed"), so the same page is not read twice.
-  if (results.length > 1) {
-    const seen = new Set();
-    for (const r of results) {
-      const before = r.results.length;
-      r.results = r.results.filter((x) => {
-        const key = normUrl(x.url);
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      });
-      if (r.results.length < before) r.duplicates_removed = before - r.results.length;
-    }
-  }
-
-  const out =
-    queryForm ? { ok: true, searches: results } : { ok: true, ...results[0] };
+  const build = (limit) => {
+    const list = applyLimit(results, groups, limit);
+    return queryForm ? { ok: true, searches: list } : { ok: true, ...list[0] };
+  };
+  let limit = DEFAULT_LIMIT;
+  let out = build(limit);
+  while (limit > MIN_LIMIT && JSON.stringify(out).length > MAX_CHARS) out = build(--limit);
   // Compact JSON: the indentation only cost tokens.
   process.stdout.write(JSON.stringify(out) + "\n");
+}
+
+// Cuts the queries without an explicit --limit to "limit" results ("limited_to" when it is below the
+// default). Then a URL already returned by an earlier query is dropped from later ones (counted in
+// "duplicates_removed"), so the same page is not read twice. In this order no URL is lost.
+function applyLimit(searches, groups, limit) {
+  const seen = new Set();
+  return searches.map((search, i) => {
+    const s = { ...search };
+    if (groups[i].flags.limit === undefined && s.results.length > limit) {
+      s.results = s.results.slice(0, limit);
+      if (limit < DEFAULT_LIMIT) s.limited_to = limit;
+    }
+    if (searches.length < 2) return s;
+    const before = s.results.length;
+    s.results = s.results.filter((x) => {
+      const key = normUrl(x.url);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    if (s.results.length < before) s.duplicates_removed = before - s.results.length;
+    return s;
+  });
 }
 
 // Checked on the raw string: the URL parser reads "http:///go/x" as host "go".
