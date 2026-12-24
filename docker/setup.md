@@ -56,7 +56,19 @@ docker exec -i <container> sh -c 'cat > /etc/searxng/settings.yml' < settings.ym
 docker restart <container>
 ```
 
-Keep that copy, it contains your `secret_key`: a restart keeps the volume, but a container created again starts with a new, default one. To avoid it, create the container with a folder of yours mounted on `/etc/searxng` and put the file there.
+Keep that copy, it contains your `secret_key`: a restart keeps the volume, but a container created again starts with a new, default one. To avoid it, put the file in a folder of yours and create the container with that folder mounted on `/etc/searxng` (stop and rename the old container first, so you can go back to it):
+
+```bash
+# <folder>: full path of the folder with settings.yml (on Windows: C:/Users/<you>/searxng/core-config)
+docker run -d --name searxng --restart unless-stopped \
+  -p 127.0.0.1:8080:8080 \
+  -v "<folder>:/etc/searxng" \
+  searxng/searxng:latest
+```
+
+> **Linux:** the container takes ownership of the folder (user `977`), so later changes to `settings.yml` need `sudo`.
+
+> **Windows / Git Bash:** prefix `docker run` with `MSYS_NO_PATHCONV=1` and write the folder as `C:/...`, with forward slashes. With `docker exec`, keep the container paths inside `sh -c '...'` as in the commands above: in `docker exec <container> cat /etc/searxng/settings.yml` Git Bash rewrites the path as a Windows one and the command fails.
 
 **Required.** By default the JSON output is off and `searxng.mjs` fails with `HTTP 403`:
 
