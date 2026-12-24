@@ -78,6 +78,20 @@ search:
     recaptcha_SearxEngineCaptcha: 3600
 ```
 
+**Optional: Wikipedia, Wikidata and OpenStreetMap.** Recent SearXNG versions do not load these engines without a contact (the log says `requires general.contact_url`), because Wikimedia asks automated clients to identify themselves. Add a web page or an email address **of yours**: it is sent with the requests to these sites and to a few other engines, so choose one you do not mind sharing, and never copy someone else's. Without it only these engines are missing, the others work:
+
+```yaml
+general:
+  contact_url: "<your page or email address>"
+```
+
+**Brave news, images and videos: `too many requests`.** With the SearXNG image `2026.12.23` Brave refuses the requests sent over HTTP/3 and accepts the same ones over HTTP/2. Turn HTTP/3 off on `brave`: the setting also applies to `brave.news`, `brave.images` and `brave.videos`. If `settings.yml` already has an `engines:` list, add the line there, or add `enable_http3: false` to the `brave` entry if there is one:
+
+```yaml
+engines:
+  - {name: brave, enable_http3: false}
+```
+
 **Optional: more engines.** Many engines are off by default. This is a tested selection to choose from; more engines spread the load, so a single suspended one matters less. If SearXNG drops an engine in a later version, remove its line. `bing` is not in the list on purpose: its web search answers automated requests with results that do not match the query ([searxng#4964](https://github.com/searxng/searxng/issues/4964)), so `searxng.mjs` leaves it out even when it is on:
 
 ```yaml
