@@ -251,7 +251,7 @@ search:
   formats: [html, json]
 ```
 
-- `use_default_settings: true` हर अपडेट पर इंजन और डिफ़ॉल्ट मान अपस्ट्रीम के अनुरूप रखता है। अतिरिक्त इंजन चालू करने के लिए `engines:` में `- name: bing` जैसी प्रविष्टि `disabled: false` के साथ जोड़ें।
+- `use_default_settings: true` हर अपडेट पर इंजन और डिफ़ॉल्ट मान अपस्ट्रीम के अनुरूप रखता है। अतिरिक्त इंजन चालू करने के लिए `engines:` में `- name: seznam` जैसी प्रविष्टि `disabled: false` के साथ जोड़ें।
 - इसे लोकल रखें: SearXNG को `127.0.0.1` से बाइंड करें (`.env` में `SEARXNG_HOST=127.0.0.1`)।
 - स्किल को Valkey/Redis की **ज़रूरत नहीं** है (SearXNG इसे केवल limiter के लिए उपयोग करता है, जो बंद रहता है)।
 - यदि SearXNG `http://127.0.0.1:8080` पर नहीं है, तो `SEARXNG_URL` सेट करें।

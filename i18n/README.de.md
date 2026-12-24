@@ -251,7 +251,7 @@ search:
   formats: [html, json]
 ```
 
-- `use_default_settings: true` hält Engines und Standardwerte bei jedem Update auf dem Stand des Upstream-Projekts. Um zusätzliche Engines zu aktivieren, füge z. B. unter `engines:` den Eintrag `- name: bing` mit `disabled: false` hinzu.
+- `use_default_settings: true` hält Engines und Standardwerte bei jedem Update auf dem Stand des Upstream-Projekts. Um zusätzliche Engines zu aktivieren, füge z. B. unter `engines:` den Eintrag `- name: seznam` mit `disabled: false` hinzu.
 - Lokal halten: SearXNG an `127.0.0.1` binden (`SEARXNG_HOST=127.0.0.1` in `.env`).
 - Valkey/Redis wird von der Skill **nicht benötigt** (SearXNG nutzt es nur für den Limiter, der ausgeschaltet bleibt).
 - Läuft SearXNG nicht unter `http://127.0.0.1:8080`, setze `SEARXNG_URL`.

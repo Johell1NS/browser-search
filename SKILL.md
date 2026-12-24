@@ -82,6 +82,7 @@ All flags are optional.
 With several `--query`, a URL already returned by an earlier query is removed from the later ones (`duplicates_removed` tells how many), so every URL in the output is new.
 By default, SearXNG searches **all enabled engines**.  
 Use `--engines` only when you need to restrict to specific engines, e.g. `--engines google,wikipedia`.
+**Bing web search is left out of every search**: it answers with results that do not match the query. If you list `bing` with other engines it is removed and `warning` says so; `--engines bing` alone still runs, but do not trust its results. `bing news`, `bing images` and `bing videos` work normally.
 
 **Rate-limit:** when you need several searches, group them into a single command with `--query` — each query can have its own flags. The script runs them in series with a 3s gap between queries so the burst doesn't look like a bot. Never launch multiple separate `search` commands in rapid succession. Keep each command to about 5 queries.
 

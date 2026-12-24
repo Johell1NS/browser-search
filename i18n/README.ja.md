@@ -251,7 +251,7 @@ search:
   formats: [html, json]
 ```
 
-- `use_default_settings: true` により、更新のたびにエンジンとデフォルト値が上流に追従します。エンジンを追加で有効にするには、`engines:` に `- name: bing` と `disabled: false` のようなエントリを追加します。
+- `use_default_settings: true` により、更新のたびにエンジンとデフォルト値が上流に追従します。エンジンを追加で有効にするには、`engines:` に `- name: seznam` と `disabled: false` のようなエントリを追加します。
 - ローカルに限定してください: SearXNG を `127.0.0.1` にバインドします（`.env` の `SEARXNG_HOST=127.0.0.1`）。
 - スキルに Valkey/Redis は**不要**です（SearXNG はリミッターにのみ使用し、リミッターは無効のままです）。
 - SearXNG が `http://127.0.0.1:8080` にない場合は `SEARXNG_URL` を設定してください。

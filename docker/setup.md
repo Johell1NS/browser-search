@@ -78,13 +78,12 @@ search:
     recaptcha_SearxEngineCaptcha: 3600
 ```
 
-**Optional: more engines.** Many engines are off by default. This is a tested selection to choose from; more engines spread the load, so a single suspended one matters less. If SearXNG drops an engine in a later version, remove its line:
+**Optional: more engines.** Many engines are off by default. This is a tested selection to choose from; more engines spread the load, so a single suspended one matters less. If SearXNG drops an engine in a later version, remove its line. `bing` is not in the list on purpose: its web search answers automated requests with results that do not match the query ([searxng#4964](https://github.com/searxng/searxng/issues/4964)), so `searxng.mjs` leaves it out even when it is on:
 
 ```yaml
 engines:
   - {name: anaconda, disabled: false}
   - {name: ansa, disabled: false}
-  - {name: bing, disabled: false}
   - {name: bitbucket, disabled: false}
   - {name: bitchute, disabled: false}
   - {name: caddy.community, disabled: false}

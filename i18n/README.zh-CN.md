@@ -251,7 +251,7 @@ search:
   formats: [html, json]
 ```
 
-- `use_default_settings: true` 会让引擎和默认值在每次更新时与上游保持一致。如需额外启用引擎，请添加类似 `engines:` → `- name: bing` 并设置 `disabled: false` 的条目。
+- `use_default_settings: true` 会让引擎和默认值在每次更新时与上游保持一致。如需额外启用引擎，请添加类似 `engines:` → `- name: seznam` 并设置 `disabled: false` 的条目。
 - 保持仅本地访问：将 SearXNG 绑定到 `127.0.0.1`（在 `.env` 中设置 `SEARXNG_HOST=127.0.0.1`）。
 - 该技能**不需要** Valkey/Redis（SearXNG 仅将其用于限流器，而限流器保持关闭）。
 - 如果 SearXNG 不在 `http://127.0.0.1:8080`，请设置 `SEARXNG_URL`。
