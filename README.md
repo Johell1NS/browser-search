@@ -321,7 +321,7 @@ search:
   formats: [html, json]
 ```
 
-- `use_default_settings: true` keeps engines and defaults aligned with upstream on every update. To switch on extra engines, add entries such as `engines:` → `- name: bing` with `disabled: false`.
+- `use_default_settings: true` keeps engines and defaults aligned with upstream on every update. To switch on extra engines, add entries such as `engines:` → `- name: seznam` with `disabled: false`.
 - Keep it local: bind SearXNG to `127.0.0.1` (`SEARXNG_HOST=127.0.0.1` in `.env`).
 - Valkey/Redis is **not needed** by the skill (SearXNG uses it only for the limiter, which stays off).
 - If SearXNG is not at `http://127.0.0.1:8080`, set `SEARXNG_URL`.

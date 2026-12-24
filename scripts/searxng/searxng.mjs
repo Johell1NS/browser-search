@@ -11,6 +11,10 @@ const DEFAULT_LIMIT = 20;
 // explicit --limit return fewer results (never below MIN_LIMIT) to keep the whole output below this size.
 const MAX_CHARS = 28000;
 const MIN_LIMIT = 5;
+// Bing web search answers automated requests with results of other queries, porn included
+// (searxng/searxng#4964): it is left out of every search. Bing news, images and videos work.
+const UNRELIABLE_ENGINES = ["bing"];
+const isUnreliable = (name) => UNRELIABLE_ENGINES.includes(String(name).trim().toLowerCase());
 const subcommand = process.argv[2];
 
 function usage() {
@@ -130,7 +134,14 @@ async function searchOne(query, flags) {
   if (flags.lang) params.set("language", flags.lang);
   if (flags.categories) params.set("categories", flags.categories);
   if (flags.time_range) params.set("time_range", flags.time_range);
-  if (flags.engines) params.set("engines", flags.engines);
+  // Asked together with other engines, an unreliable one is removed; asked alone, it is used with a warning.
+  const asked = (flags.engines || "").split(",").map((e) => e.trim()).filter(Boolean);
+  const reliable = asked.filter((e) => !isUnreliable(e));
+  const onlyUnreliable = asked.length > 0 && !reliable.length;
+  const engines = (onlyUnreliable ? asked : reliable).join(",");
+  if (engines) params.set("engines", engines);
+  // Also with "engines": SearXNG adds to them all the engines of the "categories" given.
+  if (!onlyUnreliable) params.set("disabled_engines", UNRELIABLE_ENGINES.map((e) => `${e}__general`).join(","));
   if (flags.page) params.set("pageno", flags.page);
 
   const url = `${SEARXNG_BASE}/search?${params.toString()}`;
@@ -176,7 +187,10 @@ async function searchOne(query, flags) {
   }
   // Some engines hide the real address behind a relative redirect ("http:///go/..."): without a
   // host the URL cannot be opened, so the result is dropped and counted in "discarded_results".
-  const all = data.results || [];
+  // SearXNG ignores "disabled_engines" for some categories (e.g. "web"): what is left is removed here.
+  const all = (data.results || []).filter(
+    (r) => onlyUnreliable || !enginesOf([r]).length || !enginesOf([r]).every(isUnreliable)
+  );
   const usable = all.filter((r) => hasHost(r.url));
   const discarded = all.filter((r) => !hasHost(r.url));
   const out = {
@@ -185,7 +199,7 @@ async function searchOne(query, flags) {
       lang: flags.lang || null,
       categories: flags.categories || "general",
       time_range: flags.time_range || null,
-      engines: flags.engines || null,
+      engines: engines || null,
       page: flags.page || 1,
     },
     result_count: usable.length,
@@ -215,6 +229,12 @@ async function searchOne(query, flags) {
     out.warning = `all results come from one engine (${answered[0]}): ${why.join("; ")}. Cross-check with other queries, retry later, or try --engines with other engines enabled on the instance.`;
   } else if (discarded.length > usable.length) {
     out.warning = `partial results: ${discardedNote}. Use other engines with --engines.`;
+  }
+  const unreliableNote = "its web results usually do not match the query";
+  if (onlyUnreliable) {
+    out.warning = [`do not trust the results of ${engines}: ${unreliableNote}. Use other engines.`, out.warning].filter(Boolean).join(" ");
+  } else if (reliable.length < asked.length) {
+    out.warning = [`${asked.filter(isUnreliable).join(", ")} was left out: ${unreliableNote}.`, out.warning].filter(Boolean).join(" ");
   }
   if (data.suggestions?.length) out.suggestions = data.suggestions;
   if (data.corrections?.length) out.corrections = data.corrections;
@@ -269,7 +289,7 @@ async function noResultsWarning(unresponsive, flags, discardedEngines, discarded
 // Reference and utility engines are left out of the suggestion: they rarely answer a web query.
 const NON_SEARCH_ENGINES = /currency|lingva|mozhi|translat|dictzone|wolframalpha|^wiki|openlibrary|wiby/i;
 // Full web indexes first.
-const WEB_ENGINES = ["google", "bing", "startpage", "google cse", "mojeek", "yandex", "seznam", "presearch", "brave", "duckduckgo", "qwant", "yahoo"];
+const WEB_ENGINES = ["google", "startpage", "google cse", "mojeek", "yandex", "seznam", "presearch", "brave", "duckduckgo", "qwant", "yahoo"];
 const webRank = (n) => (WEB_ENGINES.includes(n) ? WEB_ENGINES.indexOf(n) : WEB_ENGINES.length);
 async function otherEngines(failed, categories) {
   try {
@@ -278,7 +298,7 @@ async function otherEngines(failed, categories) {
     const cfg = await res.json();
     const cats = categories.split(",").map((c) => c.trim());
     return (cfg.engines || [])
-      .filter((e) => e.enabled && !failed.has(e.name) && !NON_SEARCH_ENGINES.test(e.name))
+      .filter((e) => e.enabled && !failed.has(e.name) && !isUnreliable(e.name) && !NON_SEARCH_ENGINES.test(e.name))
       .filter((e) => (e.categories || []).some((c) => cats.includes(c)))
       .map((e) => e.name)
       .sort((a, b) => webRank(a) - webRank(b));

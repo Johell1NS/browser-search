@@ -251,7 +251,7 @@ search:
   formats: [html, json]
 ```
 
-- `use_default_settings: true` mantiene motori e valori predefiniti allineati al progetto originale a ogni aggiornamento. Per attivare motori in più, aggiungi voci come `engines:` → `- name: bing` con `disabled: false`.
+- `use_default_settings: true` mantiene motori e valori predefiniti allineati al progetto originale a ogni aggiornamento. Per attivare motori in più, aggiungi voci come `engines:` → `- name: seznam` con `disabled: false`.
 - Tienilo in locale: collega SearXNG a `127.0.0.1` (`SEARXNG_HOST=127.0.0.1` in `.env`).
 - Valkey/Redis **non serve** alla skill (SearXNG lo usa solo per il limiter, che resta spento).
 - Se SearXNG non è su `http://127.0.0.1:8080`, imposta `SEARXNG_URL`.

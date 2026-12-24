@@ -251,7 +251,7 @@ search:
   formats: [html, json]
 ```
 
-- `use_default_settings: true`는 업데이트할 때마다 엔진과 기본값을 업스트림과 맞춰 줍니다. 엔진을 추가로 켜려면 `engines:` 아래에 `- name: bing`과 `disabled: false` 같은 항목을 추가하세요.
+- `use_default_settings: true`는 업데이트할 때마다 엔진과 기본값을 업스트림과 맞춰 줍니다. 엔진을 추가로 켜려면 `engines:` 아래에 `- name: seznam`과 `disabled: false` 같은 항목을 추가하세요.
 - 로컬로 유지하세요: SearXNG를 `127.0.0.1`에 바인딩합니다(`.env`의 `SEARXNG_HOST=127.0.0.1`).
 - 스킬에는 Valkey/Redis가 **필요하지 않습니다**(SearXNG는 limiter에만 사용하며, limiter는 꺼 둡니다).
 - SearXNG가 `http://127.0.0.1:8080`에 없다면 `SEARXNG_URL`을 설정하세요.
