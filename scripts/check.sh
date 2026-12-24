@@ -6,7 +6,7 @@
 #  Verifies the status of browser-search components:
 #    - Docker daemon (only when SearXNG or Camofox run on this machine)
 #    - SearXNG JSON API (SEARXNG_URL, base URL or .../search)
-#    - Camofox API (CAMOFOX_URL), including CAMOFOX_ACCESS_KEY authentication
+#    - Camofox API (CAMOFOX_URL), including authentication (CAMOFOX_ACCESS_KEY, CAMOFOX_API_KEY)
 #    - CloakBrowser npm module
 #
 #  Exits with code 1 when a required component is not working.
@@ -188,6 +188,17 @@ if [ -n "$HEALTH" ]; then
     else
         CAMO_STATUS="running"
         ok "Camofox running (${LABEL}, browserConnected: ${BROWSER_OK:-?}, tabs: ${TAB_COUNT:-?}, heap: ${HEAP_MB:-?} MB)"
+        # Read-only request on a route with the same key as the storage cleanup (404 = key accepted, no such session).
+        # The key goes through stdin: on the command line it would be visible in the process list.
+        API_AUTH="${CAMOFOX_ACCESS_KEY:-${CAMOFOX_API_KEY:-}}"
+        KEY_CODE=$(printf 'Authorization: Bearer %s\n' "${API_AUTH:-none}" | curl -s -o /dev/null -w '%{http_code}' --max-time 5 -H @- "${CAMOFOX_URL}/sessions/check-sh/storage_state" 2>/dev/null || true)
+        if [ "$KEY_CODE" = "401" ] || [ "$KEY_CODE" = "403" ]; then
+            if [ -n "$API_AUTH" ]; then KEY_WHY="different from the one of the Camofox container"; else KEY_WHY="not set in this environment"; fi
+            warn "CAMOFOX_API_KEY is ${KEY_WHY}: the cookies saved by Camofox are never cleaned up and slow it down more and more (\"API keys\" in docker/setup.md)"
+        fi
+        if [ -z "${CAMOFOX_ADMIN_KEY:-}" ]; then
+            info "CAMOFOX_ADMIN_KEY is not set in this environment: a stuck browser is repaired by restarting the whole container"
+        fi
     fi
     # Docker's default /dev/shm (64 MB) makes the Firefox renderer crash on heavy pages.
     if [ -n "$CAMOFOX_NAME" ]; then

@@ -22,6 +22,17 @@ function logStep(msg) {
   process.stderr.write(`[camofox-client] ${msg}\n`);
 }
 
+// The server refused the key: its answer ("Forbidden") does not say which one, nor where to set it.
+function keyHint(path, status, text) {
+  let name;
+  if (status === 401) name = "CAMOFOX_ACCESS_KEY";
+  else if (status === 403 && /"error":"(Forbidden"|This endpoint requires CAMOFOX_API_KEY)/.test(text)) {
+    name = path === "/stop" ? "CAMOFOX_ADMIN_KEY" : ACCESS_KEY ? "CAMOFOX_ACCESS_KEY" : "CAMOFOX_API_KEY";
+  } else return "";
+  const set = { CAMOFOX_ACCESS_KEY: ACCESS_KEY, CAMOFOX_ADMIN_KEY: ADMIN_KEY, CAMOFOX_API_KEY: API_KEY }[name];
+  return ` — ${name} is ${set ? "different from the one of the Camofox container" : "not set in the environment of this script"} (see "API keys" in docker/setup.md)`;
+}
+
 async function request(method, path, { body, headers: extraHeaders = {}, rawOutput, timeoutMs = REQUEST_TIMEOUT_MS, quiet = false } = {}) {
   const url = `${BASE_URL}${path}`;
   const urlObj = new URL(url);
@@ -68,7 +79,7 @@ async function request(method, path, { body, headers: extraHeaders = {}, rawOutp
 
   const text = await res.text();
   if (!res.ok) {
-    const err = new Error(`${method} ${path} → ${res.status} ${res.statusText}: ${text}`);
+    const err = new Error(`${method} ${path} → ${res.status} ${res.statusText}: ${text}${keyHint(path, res.status, text)}`);
     err.status = res.status;
     throw err;
   }
