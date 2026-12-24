@@ -14,7 +14,8 @@ cd <searxng-directory> && docker compose up -d
 
 # Camofox (official GHCR image)
 # ⚠️  SECURITY: Use --env-file for API keys (never pass on command line)
-# Create .env file: echo "CAMOFOX_API_KEY=your-key" > .env
+# Create a .env file with two random keys: CAMOFOX_API_KEY=... and CAMOFOX_ADMIN_KEY=...
+# The scripts need the same keys: see "API keys" below
 docker start camofox-browser 2>/dev/null || docker run -d \
   --name camofox-browser \
   --restart unless-stopped \
@@ -36,6 +37,8 @@ docker start camofox-browser 2>/dev/null || docker run -d \
 ```
 
 > **Windows / Git Bash:** prefix the command with `MSYS_NO_PATHCONV=1` (`MSYS_NO_PATHCONV=1 docker run -d ...`), otherwise `/tmp` and the other container paths are rewritten as Windows paths (e.g. `C:/Program Files/Git/tmp`) and Docker rejects them with `invalid mount path`. Not needed on Linux/macOS or in PowerShell.
+
+> **API keys:** the `.env` file gives the keys only to the container. The scripts read `CAMOFOX_API_KEY` and `CAMOFOX_ADMIN_KEY` from their own environment: set both there too, with the same values, as permanent user environment variables (on Windows the user variables of the system, on Linux/macOS the shell profile or the settings of your agent), then restart the terminal and the agent. Without them pages are still read, but the periodic cleanup of the saved cookies is refused (`403`), so Camofox gets slower and slower, and `/stop` is refused too. `bash <skill_dir>/scripts/check.sh` tells when the API key is missing or different.
 
 > Some kernels (e.g. Raspberry Pi OS with `cgroup_disable=memory`) have no memory cgroup: Docker then ignores `--memory` and warns "No memory limit support". That is harmless: the Camofox server also has an internal RSS threshold (1500 MB) that restarts the browser.
 
@@ -147,7 +150,7 @@ engines:
 - **Core dumps disabled:** `--ulimit core=0` is essential. Firefox (Camoufox) crashes now and then and restarts by itself; without this flag every crash writes a 10 MB–1.2 GB `core.*` file in `/app` (Docker's `core_pattern=core` and `LimitCORE=infinity`), and over a few months they can fill tens of GB. With `core=0` the browser restarts as before but writes nothing.
 - **Shared memory:** `--shm-size=2g` raises `/dev/shm` from Docker's 64 MB default (2g is the value in the official jo-inc/camofox-browser Makefile); with 64 MB the Firefox renderer crashes ("page crashed") on heavy pages such as IMDb. An existing container keeps its old value until it is recreated (`bash <skill_dir>/scripts/check.sh` warns when it is below 1 GB).
 - **Node heap:** `-e MAX_OLD_SPACE_SIZE=512` raises the server heap limit (image default: 128 MB). With 128 MB the server can hit `FATAL ERROR: Reached heap limit` when it recreates the session and reloads a large `storage-state.json` (several MB). On low-RAM machines 256 is enough.
-- **Persisted storage:** the `camofox-data` volume holds cookies and localStorage of every visited site and grows without limit. The scripts reset it by themselves every 7 days (see `data/advanced-browsing-reference.md`, "Storage" note); no manual action needed.
+- **Persisted storage:** the `camofox-data` volume holds cookies and localStorage of every visited site and grows without limit. The scripts reset it by themselves every 7 days (see `data/advanced-browsing-reference.md`, "Storage" note); no manual action needed, as long as `CAMOFOX_API_KEY` is set in their environment (see "API keys" above).
 - **Log rotation:** `--log-opt max-size=10m --log-opt max-file=3` caps the container logs at 30 MB.
 - **`camofox-data` volume:** keeps cookies/profiles (`/root/.camofox`) when the container is recreated (e.g. for an image upgrade). The 1.19.0 release notes announce a non-root layout (`/home/camofox/.camofox`), but the published `1.19.0` image still runs as root and keeps its data in `/root/.camofox`. Before upgrading, check with `docker run --rm --entrypoint sh <image> -c 'id; echo $HOME'`: if the image runs as a non-root user, mount the volume at `<HOME>/.camofox` instead.
 - **Telemetry off:** `CAMOFOX_CRASH_REPORT_ENABLED=false` stops anonymized crash reports from being sent to an external server.

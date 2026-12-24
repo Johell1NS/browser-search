@@ -76,7 +76,7 @@ async function maybeResetStorage() {
     mkdirSync(dirname(marker), { recursive: true });
     writeFileSync(marker, new Date().toISOString());
   } catch (err) {
-    client.logStep(`pulizia storage saltata: ${String(err.message || err).slice(0, 80)}`);
+    client.logStep(`pulizia storage saltata: ${String(err.message || err).slice(0, 400)}`);
   }
 }
 
@@ -392,7 +392,7 @@ async function recoverStuckBrowser() {
         if (restartError) throw restartError;
         if (!client.IS_LOCAL) throw new Error(`Camofox at ${client.BASE_URL} does not answer /stop (remote: restart it on its host)`);
         if (!canRestartContainer()) throw new Error(`Camofox at ${client.BASE_URL} does not answer /stop: restart container ${CONTAINER}`);
-        await restartContainer(`/stop fallito: ${err.message.slice(0, 80)}`);
+        await restartContainer(`/stop fallito: ${err.message.slice(0, 300)}`);
       }
     }
     await new Promise((r) => setTimeout(r, 2000));
