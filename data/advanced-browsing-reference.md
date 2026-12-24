@@ -32,7 +32,7 @@ exec node <skill_dir>/scripts/camofox/camofox.mjs health
 exec node <skill_dir>/scripts/camofox/camofox.mjs start
 
 # Periodic storage cleanup + browser ready (smart-extract runs it once per call).
-# Opens a test tab and restarts the browser if tabs do not open
+# Opens a test tab; if it does not open, restarts the browser, then the container if that is not enough
 exec node <skill_dir>/scripts/camofox/camofox.mjs prepare
 
 # Does the browser really open a tab? {"healthy": true|false} in about 10s at most
@@ -62,7 +62,7 @@ exec node <skill_dir>/scripts/camofox/camofox.mjs tab close <tabId>
 
 > **Forms:** `--submit` presses Enter after typing, `--clear` empties the field first. Use `tab select` for native `<select>` menus (combobox refs in the snapshot) and `tab press` for keys such as `Enter`, `Escape`, `Tab`.
 
-> **HTTP status:** On Camofox 1.15+, `tab open`, `evaluate`, `snapshot` and `readability` also return `httpStatus` and `navigationOk`. A status of 400 or higher does not always mean failure (some sites serve real content with a 403 after a challenge), so check the content too.
+> **HTTP status:** On Camofox 1.15+, `tab open`, `evaluate`, `snapshot` and `readability` also return `httpStatus` and `navigationOk`. A status of 400 or higher does not always mean failure (some sites serve real content with a 403 after a challenge), so check the content too: with such a status `evaluate` and `readability` add `pageChars`, the length of the whole page (a 403, 429 or 503 with a short page is a challenge or a block page).
 
 > **Storage:** Camofox persists cookies and localStorage of every visited site and never prunes them; a large file can exhaust the server heap when the session is recreated. `camofox.mjs` therefore resets the stored state automatically every 7 days (only when no session is active; consent banners and anti-bot cookies are regenerated on the next visit). `CAMOFOX_STORAGE_MAX_AGE_DAYS` changes the interval (`0` disables it), `CAMOFOX_STORAGE_MARKER` the marker file (default `~/.cache/browser-search/camofox-storage-reset`).
 
@@ -72,7 +72,7 @@ exec node <skill_dir>/scripts/camofox/camofox.mjs tab close <tabId>
 
 > **Crashed tab:** when Camofox answers `410 page_crashed` / `browser_restarted` (marked retryable by the server), the scripts open a new tab once before giving up.
 
-> **Env vars:** `CAMOFOX_URL` (default `http://localhost:9377`) when Camofox runs on another host or port; `CAMOFOX_CONTAINER` (default `camofox-browser`) is the container started when it is stopped, or restarted when the server does not answer or the browser cannot recover by itself (only when `CAMOFOX_URL` points to this machine); `CAMOFOX_ACCESS_KEY` when the Camofox server was started with it (sent as `Authorization: Bearer` on every request).
+> **Env vars:** `CAMOFOX_URL` (default `http://localhost:9377`) when Camofox runs on another host or port; `CAMOFOX_CONTAINER` (default `camofox-browser`) is the container started when it is stopped, or restarted when the server does not answer, the browser cannot recover by itself or tabs stay stuck after a browser restart (only when `CAMOFOX_URL` points to this machine); `CAMOFOX_ACCESS_KEY` when the Camofox server was started with it (sent as `Authorization: Bearer` on every request).
 
 ### Docker setup
 
@@ -122,7 +122,7 @@ exec node <skill_dir>/scripts/cloak/cloak-fetch.mjs "https://example.com" --form
 exec node <skill_dir>/scripts/cloak/cloak-fetch.mjs "https://example.com" --format markdown
 ```
 
-Every result has `httpStatus`, `challenge` (anti-bot system detected, or null) and `challengeResolved`. With `--format readability`, `publishedTime` and `byline` come from the page metadata when it has them.
+Every result has `httpStatus`, `challenge` (anti-bot system detected, or null) and `challengeResolved`; with HTTP 400 or higher also `pageChars`, the length of the whole page. With `--format readability`, `publishedTime` and `byline` come from the page metadata when it has them.
 
 ```bash
 # Evaluate a JS expression on the loaded page (DOM element → its text, object → JSON)

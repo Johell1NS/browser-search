@@ -45,6 +45,7 @@ BEHAVIOR:
   - Every URL goes through Camofox (readability → snapshot → rendered text, one page load).
     A PDF is read from the browser's PDF viewer, every page (source "camofox-pdf").
   - Every URL that fails is retried automatically with CloakBrowser, all in one browser.
+    HTTP 403, 429 or 503 with a short page is a failure too: it is a challenge or a block page.
     With --expr only URLs that look blocked (HTTP >= 400, error page, page not loaded)
     are retried, and CloakBrowser evaluates the same expression. On a loaded page null or
     '' is a failure (check the selector); an empty list is a valid result with a "warning".
@@ -155,7 +156,7 @@ const CHALLENGE_PATTERNS = [
   'performing security verification', 'verifies you are not a bot', 'verify you are not a bot',
   'checking if the site connection is secure', 'just a moment...', 'enable javascript and cookies to continue',
   'attention required! | cloudflare', 'please complete the security check',
-  'press & hold', 'are you a robot', 'captcha-delivery.com', 'ddos protection by',
+  'additional verification required', 'press & hold', 'are you a robot', 'captcha-delivery.com', 'ddos protection by',
   // Reddit: bot wall and cookie wall shown instead of the content
   'but not for bots', 'let us know your cookie preferences', 'comunicaci le tue preferenze sui cookie',
 ];
@@ -166,6 +167,17 @@ function isErrorPage(text) {
   if (lower.length < 3000 && CHALLENGE_PATTERNS.some((p) => lower.includes(p))) return true;
   if (lower.length >= 500) return false;
   return ERROR_PATTERNS.some((p) => lower.includes(p));
+}
+
+// Statuses of the anti-bot blocks. With one of these a short page is the challenge or the block page, in any
+// language and wording. A long one can be the real content: some sites send it with a wrong status, and the
+// status stays 403 when the challenge was passed after the page opened.
+const BLOCK_STATUS = new Set([403, 429, 503]);
+const BLOCK_PAGE_MAX_CHARS = 3000;
+
+function blockReason(httpStatus, pageChars) {
+  if (!BLOCK_STATUS.has(httpStatus) || !(pageChars < BLOCK_PAGE_MAX_CHARS)) return null;
+  return `HTTP ${httpStatus} with a short page (${pageChars} chars): an anti-bot challenge or a block page, not the content`;
 }
 
 // Opening words of cookie/consent banners, for the banners that were not recognized in the page. A short
@@ -290,11 +302,15 @@ function isTimeoutStep(s) {
   return /timeout|timed out/i.test(s.reason || '');
 }
 
+function httpWarning(status) {
+  return `HTTP ${status}: the content may be an error page or a challenge`;
+}
+
 function finish(url, steps, start, ctx, fields) {
   const r = { url, ...fields, steps, elapsedMs: Date.now() - start };
   if (ctx.httpStatus !== null) {
     r.httpStatus = ctx.httpStatus;
-    if (ctx.httpStatus >= 400) r.warning = `HTTP ${ctx.httpStatus}: the content may be an error page or a challenge`;
+    if (ctx.httpStatus >= 400) r.warning = httpWarning(ctx.httpStatus);
   }
   return r;
 }
@@ -317,8 +333,17 @@ async function camofoxExpr(url, opts, ctx, steps, start) {
     return str;
   };
 
+  // On a block page the expression can still return something (a title, a list of links): it is not the answer.
+  const blockedPage = (tool, res, why) => {
+    steps.push({ tool, ok: false, reason: why, elapsedMs: res.elapsedMs });
+    const str = smartStringify(res.data?.result ?? null);
+    return finish(url, steps, start, ctx, { ok: false, content: str, chars: str?.length || 0, source: tool, reason: why, blocked: true });
+  };
+
   const s1 = await run(CAMOFOX, ['evaluate', url, opts.expr], { timeout: t, env: CHILD_ENV });
   const v1 = httpStatusOf(s1.data); if (v1 !== null) ctx.httpStatus = v1;
+  const block1 = blockReason(v1, s1.data?.pageChars);
+  if (block1) return blockedPage('camofox-evaluate', s1, block1);
   let str = tryResult('camofox-evaluate', s1);
   if (str !== null) return finish(url, steps, start, ctx, { ok: true, content: str, chars: str.length, source: 'camofox-evaluate' });
 
@@ -329,17 +354,20 @@ async function camofoxExpr(url, opts, ctx, steps, start) {
 
   // Second try in a tab left open for a moment, for pages that render late.
   let challenged = false;
+  let block2 = null;
   const open = await run(CAMOFOX, ['tab', 'open', url, '--wait'], { timeout: t, env: CHILD_ENV });
   const v2 = httpStatusOf(open.data); if (v2 !== null) ctx.httpStatus = v2;
   if (open.data?.tabId) {
     const s2 = await run(CAMOFOX, ['tab', 'evaluate', open.data.tabId, opts.expr], { timeout: 15000, env: CHILD_ENV });
     s2.elapsedMs += open.elapsedMs;
     // An empty list is accepted only if the page is not a block or challenge page served with HTTP 200.
-    if (!s2.failed && isEmptyList(s2.data?.result)) {
+    if (BLOCK_STATUS.has(ctx.httpStatus) || (!s2.failed && isEmptyList(s2.data?.result))) {
       const page = await run(CAMOFOX, ['tab', 'evaluate', open.data.tabId, "document.body ? document.body.innerText.trim().slice(0, 3000) : ''"], { timeout: 5000, env: CHILD_ENV });
       challenged = isErrorPage(page.data?.result);
+      if (typeof page.data?.result === 'string') block2 = blockReason(ctx.httpStatus, page.data.result.length);
     }
     await run(CAMOFOX, ['tab', 'close', open.data.tabId], { timeout: 5000, env: CHILD_ENV });
+    if (block2) return blockedPage('camofox-tab', s2, block2);
     str = tryResult('camofox-tab', s2);
     if (str !== null) return finish(url, steps, start, ctx, { ok: true, content: str, chars: str.length, source: 'camofox-tab' });
   } else {
@@ -390,8 +418,11 @@ async function camofoxRead(url, opts, ctx, steps, start) {
   const title = candidates[0]?.title || '';
   const meta = pageMeta(item?.readability);
   let reason = s1.reason || item?.error || (item?.consentBanner ? 'only the cookie/consent banner was read, not the page' : 'no content');
+  // Length of the whole page: an article can be a small part of it.
+  const pageChars = item?.pageChars || rendered?.length || candidates[0]?.content.length || 0;
+  const block = blockReason(ctx.httpStatus, pageChars);
   for (const c of candidates) {
-    const poor = isPoorContent(c.content, opts.minChars, url);
+    const poor = (c.pdf ? null : block) || isPoorContent(c.content, opts.minChars, url);
     if (!poor) {
       const r = finish(url, steps, start, ctx, { ok: true, content: c.content, chars: c.content.length, title, ...meta, source: c.source });
       if (c.pdf) {
@@ -430,7 +461,7 @@ async function processCamofox(url, opts) {
   } else if (!r.ok && opts.escalate && !camofoxProbed && steps.some(isTimeoutStep)) {
     // A timeout can be a slow site or a stuck browser: a test tab tells them apart (once per run).
     camofoxProbed = true;
-    const p = await run(CAMOFOX, ['probe'], { timeout: 15000, env: CHILD_ENV });
+    const p = await run(CAMOFOX, ['probe'], { timeout: 35000, env: CHILD_ENV });
     if (p.data?.healthy !== true) markCamofoxStuck(`${new URL(url).host} timed out and a test tab did not open`);
   }
   return r;
@@ -484,13 +515,14 @@ async function processCloak(urls, opts) {
       step.reason = it?.error || globalReason;
       return { url, ok: false, content: null, chars: 0, reason: step.reason, source: 'cloak', steps: [step] };
     }
-    let poor = opts.expr
+    const block = it.challengeResolved || it.download ? null : blockReason(it.httpStatus, it.pageChars);
+    let poor = block || (opts.expr
       ? (it.exprError ? `expression failed: ${it.exprError}`
         : it.exprEmpty ? 'expression returned nothing: check the selector, or the element is not on the page (login, age gate, consent wall)'
         : isErrorPage(it.content) ? 'error or challenge page detected via --expr'
         : isEmptyList(it.content) && (it.httpStatus >= 400 || (it.challenge && !it.challengeResolved)) ? 'empty list on an error or challenge page' : null)
       // A downloaded text file is read whole: a short one is just a short file.
-      : isPoorContent(it.content, it.download ? 1 : opts.minChars, url);
+      : isPoorContent(it.content, it.download ? 1 : opts.minChars, url));
     if (poor && it.pdf) {
       poor = 'PDF: CloakBrowser (Chromium) cannot read the text of a PDF; read it without --fallback, Camofox reads the whole document';
     }
@@ -505,6 +537,7 @@ async function processCloak(urls, opts) {
     if (it.challenge && !it.challengeResolved) r.challenge = { ...it.challenge, resolved: false };
     if (poor) r.reason = poor;
     else if (opts.expr && isEmptyList(it.content)) r.warning = EMPTY_LIST_WARNING;
+    else if (it.httpStatus >= 400 && !it.challengeResolved) r.warning = httpWarning(it.httpStatus);
     return r;
   });
 }
@@ -582,9 +615,9 @@ async function main() {
 
   // Storage cleanup and browser start once, before the per-URL commands.
   if (todo.length) {
-    // 75s: enough for a cold start, a browser restart or, when the server no longer answers, a container
-    // restart (test tab 8s + /stop 8s + docker restart + new browser); a healthy Camofox takes a few seconds.
-    const prep = await run(CAMOFOX, ['prepare'], { timeout: 75000 });
+    // 100s: enough for the slowest repair (test tab 8s + browser restart + test tab 20s + container restart +
+    // new browser). A healthy Camofox takes a few seconds, a container restart alone about 40.
+    const prep = await run(CAMOFOX, ['prepare'], { timeout: 100000 });
     if (prep.failed) {
       log(`camofox prepare: ${prep.reason}`);
       // Camofox down or not opening tabs: every URL would wait for its own timeout.

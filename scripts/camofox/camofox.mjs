@@ -86,8 +86,8 @@ function usage() {
 Subcomandi:
   health                              Stato del browser
   prepare                             Pulizia storage periodica + browser pronto (prima di comandi in parallelo);
-                                       apre una tab di prova e riavvia il browser (o il container) se le tab non si aprono
-  probe                               Il browser apre davvero una tab? ({"healthy": true|false}, ~10 s max)
+                                       apre una tab di prova; se non si apre riavvia il browser, e se non basta il container
+  probe                               Il browser apre davvero una tab? ({"healthy": true|false}, ~25 s max)
   start                               Avvia browser
   stop                                Ferma browser
   readability <url1> [url2 ...] [--min-chars N]
@@ -147,7 +147,7 @@ async function waitForServer(maxMs) {
 }
 
 function docker(args) {
-  return execSync(`docker ${args}`, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true }).toString().trim();
+  return execSync(`docker ${args}`, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, timeout: 40000 }).toString().trim();
 }
 
 // docker start/restart failed because the host port is taken: say what to check on each system.
@@ -252,12 +252,12 @@ async function ensureBrowser({ forceVerify = false } = {}) {
   await client.start();
 
   const BACKOFFS = [3, 5, 8, 12, 18];
+  let hung = 0;
   for (const delay of BACKOFFS) {
     await new Promise((r) => setTimeout(r, delay * 1000));
     client.logStep(`Smoke test browser (attesa ${delay}s)...`);
     try {
-      // 15s: a healthy browser opens example.com in a few seconds, a stuck one never does
-      const tab = await createTrackedTab("http://example.com", { timeoutMs: 15000 });
+      const tab = await createTrackedTab("http://example.com", { timeoutMs: COLD_TAB_MS });
       try {
         await client.evaluate(tab.tabId, "document.readyState === 'complete' || document.readyState === 'interactive' ? 'ok' : 'loading'");
         client.logStep("Smoke test superato, browser operativo");
@@ -267,9 +267,55 @@ async function ensureBrowser({ forceVerify = false } = {}) {
       }
     } catch (e) {
       client.logStep(`Smoke test fallito: ${e.message}`);
+      if (e.name !== "TimeoutError") continue;
+      // Nessuna risposta: la creazione della sessione e' appesa e ogni nuova tab si accoda a quella.
+      // Riprovare o riavviare il browser non serve, solo il riavvio del container la libera.
+      hung++;
+      if (canRestartContainer()) {
+        await restartContainer("le tab non si aprono");
+        await client.start();
+      } else if (hung >= 2) {
+        throw new Error(containerRestarted
+          ? `tabs do not open even after the restart of container ${CONTAINER}`
+          : `tabs do not open at ${client.BASE_URL}: restart the Camofox container${client.IS_LOCAL ? "" : " on its host"}`);
+      }
     }
   }
   throw new Error("Browser non operativo dopo " + BACKOFFS.length + " tentativi di smoke test");
+}
+
+// Tempo per una tab di prova. Se la sessione non e' aperta il server prima la ricrea, ricaricando cookie e
+// localStorage salvati: con qualche MB servono anche piu' di 8 s. Dichiararlo bloccato prima e mandare /stop a
+// meta' lascia la creazione appesa per sempre (Camofox 1.19): da li' si esce solo riavviando il container.
+const WARM_TAB_MS = 8000;
+const COLD_TAB_MS = 20000;
+
+async function hasOpenSession() {
+  try {
+    return (await client.request("GET", "/health", { timeoutMs: 5000, quiet: true })).activeSessions > 0;
+  } catch {
+    return false;
+  }
+}
+
+// Una volta sola per processo: se non basta, un altro riavvio non cambia niente.
+let containerRestarted = false;
+
+function canRestartContainer() {
+  return client.IS_LOCAL && !NO_RECOVERY && !containerRestarted;
+}
+
+// -t 5: un server bloccato non esce da solo col SIGTERM, inutile aspettare i 10 s di default.
+async function restartContainer(why) {
+  containerRestarted = true;
+  client.logStep(`Camofox bloccato (${why}): docker restart ${CONTAINER}...`);
+  try {
+    docker(`restart -t 5 ${CONTAINER}`);
+  } catch (err) {
+    const msg = (String(err.stderr || "").trim() || String(err.message || err)).replace(/\s+/g, " ").trim();
+    throw new Error(`container ${CONTAINER} could not be restarted: ${msg.slice(0, 300)}${portHint(msg)}`);
+  }
+  if (!(await waitForServer(45_000))) throw new Error(`container ${CONTAINER} restarted but the server does not answer at ${client.BASE_URL}`);
 }
 
 // Dopo un destroy_session il server puo' restare bloccato: ogni POST /tabs finisce in
@@ -288,7 +334,7 @@ const failedFast = (startedAt) => Date.now() - startedAt < 10000;
 async function isBrowserStuck(urlToCheck = null) {
   let tab;
   try {
-    tab = await createTrackedTab("http://example.com", { timeoutMs: 8000 });
+    tab = await createTrackedTab("http://example.com", { timeoutMs: (await hasOpenSession()) ? WARM_TAB_MS : COLD_TAB_MS });
   } catch {
     return true;
   }
@@ -323,26 +369,38 @@ async function downloadedFile(tabId, url) {
 }
 
 // Se il riavvio non riesce l'errore porta il marcatore "camofox_stuck": smart-extract salta Camofox per gli URL restanti.
-// Un server bloccato puo' non rispondere nemmeno a /stop: si aspetta poco (8 s), poi si riavvia il container
-// (-t 5: un server bloccato non esce da solo col SIGTERM, inutile aspettare i 10 s di default).
+// Con la sessione aperta basta di solito fermare il browser (/stop) e riavviarlo; se /stop non risponde (8 s), o se
+// la sessione non si e' mai aperta (creazione appesa, vedi COLD_TAB_MS), si riavvia subito il container.
 async function recoverStuckBrowser() {
-  client.logStep("Creazione tab bloccata, fermo il browser e lo riavvio...");
+  client.logStep("Creazione tab bloccata, provo a ripristinare Camofox...");
   try {
-    try {
-      await client.request("POST", "/stop", { body: {}, timeoutMs: 8000 });
-    } catch (err) {
-      if (client.IS_LOCAL) {
-        client.logStep(`stop fallito (${err.message.slice(0, 80)}), provo docker restart...`);
-        try { docker(`restart -t 5 ${CONTAINER}`); } catch (restartErr) {
-          const msg = (String(restartErr.stderr || "").trim() || String(restartErr.message || restartErr)).replace(/\s+/g, " ").trim();
-          throw new Error(`/stop does not answer and container ${CONTAINER} could not be restarted: ${msg.slice(0, 300)}`);
-        }
-      } else {
-        throw new Error(`Camofox at ${client.BASE_URL} does not answer /stop (remote: restart it on its host)`);
+    let restartError = null;
+    let restarted = false;
+    if (canRestartContainer() && !(await hasOpenSession())) {
+      try {
+        await restartContainer("la sessione non si apre");
+        restarted = true;
+      } catch (err) {
+        restartError = err;
+        client.logStep(`${err.message}: provo a riavviare solo il browser`);
+      }
+    }
+    if (!restarted) {
+      try {
+        await client.request("POST", "/stop", { body: {}, timeoutMs: 8000 });
+      } catch (err) {
+        if (restartError) throw restartError;
+        if (!client.IS_LOCAL) throw new Error(`Camofox at ${client.BASE_URL} does not answer /stop (remote: restart it on its host)`);
+        if (!canRestartContainer()) throw new Error(`Camofox at ${client.BASE_URL} does not answer /stop: restart container ${CONTAINER}`);
+        await restartContainer(`/stop fallito: ${err.message.slice(0, 80)}`);
       }
     }
     await new Promise((r) => setTimeout(r, 2000));
-    await ensureBrowser({ forceVerify: true });
+    try {
+      await ensureBrowser({ forceVerify: true });
+    } catch (err) {
+      throw restartError || err;
+    }
   } catch (err) {
     throw Object.assign(new Error(`camofox_stuck: ${err.message}`), { status: 500 });
   }
@@ -554,6 +612,8 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
       if (pdf?.text) item.pdf = pdf;
       else if (pdf) item.pdfError = pdf.error || "nessun testo nel PDF (forse e' una scansione)";
       if (renderedText) item.renderedText = renderedText;
+      // Con un errore HTTP serve la lunghezza di tutta la pagina: una pagina corta e' il blocco, non il contenuto.
+      if (navInfo.httpStatus >= 400 && pageChars) item.pageChars = pageChars;
       if (consentBanner) item.consentBanner = consentBanner;
       if ((wrongBlock || partial) && renderedText) item.partialReadability = true;
       if (snapshotError) item.snapshotError = snapshotError;
@@ -571,7 +631,11 @@ async function cmdEvaluate(url, expression) {
   await ensureBrowser();
   const item = await withRecoverableTab(url, async (tabId, tab) => {
     const res = await client.evaluate(tabId, domToText(expression));
-    return { url, result: res?.result ?? null, ...navStatus(tab) };
+    const item = { url, result: res?.result ?? null, ...navStatus(tab) };
+    if (item.httpStatus >= 400) {
+      try { item.pageChars = (await client.pageText(tabId)).text.trim().length; } catch { /* solo un dato in piu' */ }
+    }
+    return item;
   }, { waitMs: 1000 });
   ok(item);
 }

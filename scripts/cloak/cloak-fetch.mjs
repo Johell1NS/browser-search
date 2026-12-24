@@ -439,12 +439,17 @@ async function fetchInContext(context, url, opts, existingPage = null) {
       content = await pageText(page);
     }
 
+    const httpStatus = navResponse?.status?.() ?? null;
+    // With an HTTP error the length of the whole page tells a block page (short) from real content.
+    const pageChars = httpStatus >= 400 ? (await withTimeout(pageText(page), 5000, 'text').catch(() => '')).trim().length : null;
+
     return {
       url: finalUrl,
       title,
       content: truncate(content, opts.maxChars),
       format,
-      httpStatus: navResponse?.status?.() ?? null,
+      httpStatus,
+      ...(pageChars !== null ? { pageChars } : {}),
       // Chromium shows a PDF in a plugin the page text cannot reach: the caller can say so.
       ...(/application\/pdf/i.test(navResponse?.headers?.()?.['content-type'] || '') ? { pdf: true } : {}),
       chars: (content || '').length,
