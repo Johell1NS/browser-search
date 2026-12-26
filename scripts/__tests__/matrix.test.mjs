@@ -1,7 +1,7 @@
 // Matrix test: every kind of page (pages.mjs) read by smart-extract.mjs in every mode, with both browsers.
 // It needs Camofox running and the CloakBrowser binary; the pages are served by this computer, no website is used.
 // Run: node scripts/__tests__/matrix.test.mjs [--only page1,page2] [--skip page3]
-//      [--mode camofox|camofoxExpr|cloak|cloakExpr] [--verbose]
+//      [--mode camofox|camofoxExpr|cloak|cloakExpr|auto] [--verbose]
 // BROWSER_SEARCH_TEST_HOST: address of this computer as seen by Camofox, when it is not found automatically.
 
 import { execFileSync, spawn } from 'node:child_process';
@@ -56,12 +56,13 @@ const MODES = {
   camofoxExpr: { host: camofoxHost, args: ['--no-escalate'], expr: true },
   cloak: { host: '127.0.0.1', args: ['--fallback'] },
   cloakExpr: { host: '127.0.0.1', args: ['--fallback'], expr: true },
+  auto: { host: camofoxHost, args: [], chosen: true },
 };
 
 function pagesOf(mode) {
-  const { expr } = MODES[mode];
+  const { expr, chosen } = MODES[mode];
   return Object.entries(PAGES)
-    .filter(([name, c]) => (!only.length || only.includes(name)) && !skip.includes(name) && c[mode] !== null && !(expr && c.expr === false))
+    .filter(([name, c]) => (!only.length || only.includes(name)) && !skip.includes(name) && c[mode] !== null && !(chosen && !c[mode]) && !(expr && c.expr === false))
     .map(([name, c]) => ({ name, ...c, ...(expr && c.exprHas ? { has: c.exprHas } : {}), ...c[mode] }));
 }
 
@@ -117,7 +118,7 @@ const groups = (modes) => modes.filter(wanted).flatMap((mode) => {
   return Array.from({ length: Math.ceil(pages.length / PER_RUN) }, (_, i) => [mode, pages.slice(i * PER_RUN, (i + 1) * PER_RUN)]);
 });
 // Camofox never gets more than two pages at once: two lanes take its groups in turn. CloakBrowser loads two by itself.
-const camofox = groups(['camofox', 'camofoxExpr']);
+const camofox = groups(['camofox', 'camofoxExpr', 'auto']);
 const lanes = [['camofox 1', camofox], ['camofox 2', camofox], ['cloak', groups(['cloak', 'cloakExpr'])]].map(async ([lane, todo]) => {
   const all = [];
   while (todo.length) {

@@ -566,7 +566,10 @@ async function camofoxRead(url, opts, ctx, steps, start) {
     if (!poor) {
       const r = finish(url, steps, start, ctx, { ok: true, content: c.content, chars: c.content.length, title, ...meta, source: c.source });
       if (c.pdf) r.pdf = c.pdf;
-      if (item.onlyMenu !== undefined) addWarning(r, onlyMenuWarning(item.onlyMenu));
+      if (item.onlyMenu !== undefined) {
+        addWarning(r, onlyMenuWarning(item.onlyMenu));
+        r.weak = true;
+      }
       return r;
     }
     reason = poor;
@@ -704,7 +707,10 @@ async function processCloak(urls, opts) {
     else {
       if (opts.expr && isEmptyList(it.content)) addWarning(r, EMPTY_LIST_WARNING);
       if (it.httpStatus >= 400 && !it.challengeResolved) addWarning(r, httpWarning(it.httpStatus));
-      if (!opts.expr && it.onlyMenu !== undefined) addWarning(r, onlyMenuWarning(it.onlyMenu));
+      if (!opts.expr && it.onlyMenu !== undefined) {
+        addWarning(r, onlyMenuWarning(it.onlyMenu));
+        r.weak = true;
+      }
     }
     return r;
   });
@@ -736,7 +742,7 @@ function cut(r, maxChars) {
 
 function output(obj) {
   const res = (obj.results || []).map((r) => {
-    const { blocked, final, ...rest } = r;
+    const { blocked, final, weak, ...rest } = r;
     if (rest.ok && rest.content?.includes('ref: <Node>')) addWarning(rest, 'the expression returned page elements ("ref: <Node>"): return their text instead (e.g. el.innerText)');
     return rest;
   });
@@ -805,17 +811,19 @@ async function main() {
   });
 
   const toEscalate = opts.escalate
-    ? todo.map(({ i }) => ({ r: results[i], i })).filter(({ r }) => !r.ok && !r.final && (!opts.expr || r.blocked))
+    ? todo.map(({ i }) => ({ r: results[i], i })).filter(({ r }) => r.weak || (!r.ok && !r.final && (!opts.expr || r.blocked)))
     : [];
 
   if (toEscalate.length) {
-    log(`${toEscalate.length} URL(s) failed on Camofox, escalating to CloakBrowser`);
+    log(`${toEscalate.length} URL(s) not read well by Camofox, escalating to CloakBrowser`);
     const cloak = await processCloak(toEscalate.map(({ r }) => r.url), opts);
     cloak.forEach((c, k) => {
       const { i, r } = toEscalate[k];
       const camSteps = r.steps || [];
+      // A page of only menus is read, but CloakBrowser may have seen its content.
+      if (r.weak) results[i] = { ...(c.ok && !c.weak ? c : r), steps: [...camSteps, ...c.steps] };
       // Keep Camofox's result if Cloak got nothing better.
-      if (c.ok || (c.chars || 0) > (r.chars || 0)) results[i] = { ...c, steps: [...camSteps, ...c.steps] };
+      else if (c.ok || (c.chars || 0) > (r.chars || 0)) results[i] = { ...c, steps: [...camSteps, ...c.steps] };
       else results[i] = { ...r, ...(c.challenge ? { challenge: c.challenge } : {}), reason: `${r.reason}; cloak: ${c.reason}`, steps: [...camSteps, ...c.steps] };
     });
   }

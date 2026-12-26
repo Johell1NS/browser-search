@@ -6,6 +6,7 @@
 //   want           'text' (default): ok true and all the words; 'fail': ok false; 'warn': 'text' with a warning
 //   reason         pattern of the reason, for 'fail'
 //   camofox, cloak, camofoxExpr, cloakExpr   what changes in that mode (null: the page is not tried in it)
+//   auto           the page is tried also as an agent does, Camofox first and then CloakBrowser when needed
 //   expr           expression to use instead of document.body.innerText (false: page not tried with --expr)
 
 const S = 'Regular maintenance of the tank needs care and patience, with frequent checks of the level and of the temperature. ';
@@ -86,7 +87,7 @@ export const PAGES = {
   text_short: { type: 'text/plain', body: 'ALPHA 1.2.3\n', has: ['ALPHA'] },
   text_404: { type: 'text/plain', status: 404, body: '404: Not Found', want: 'fail', expr: false },
   markdown: { type: 'text/markdown; charset=utf-8', body: `# T\n\n${ABC.map((w) => `${w} ${S}`).join('\n\n')}`, has: ABC, expr: false },
-  csv: { type: 'text/csv', body: 'a,b\nALPHA,1\nBRAVO,2\n', has: ['ALPHA', 'BRAVO'], expr: false, camofox: DOWNLOAD },
+  csv: { type: 'text/csv', body: 'a,b\nALPHA,1\nBRAVO,2\n', has: ['ALPHA', 'BRAVO'], expr: false, camofox: DOWNLOAD, auto: {} },
   octet: { type: 'application/octet-stream', body: 'ALPHA list\nBRAVO list\n', has: ['ALPHA', 'BRAVO'], camofox: DOWNLOAD, camofoxExpr: DOWNLOAD },
   zip: { type: 'application/zip', body: Buffer.from([0x50, 0x4b, 3, 4, 0, 0, 0, 1, 2, 255]), want: 'fail', reason: /^file download: /, expr: false },
 
@@ -94,7 +95,7 @@ export const PAGES = {
   pdf: { type: 'application/pdf', body: PDF, has: ABC, expr: "document.body.innerText.split('\\n').filter((l) => /ALPHA|BRAVO|CHARLIE/.test(l))", cloak: { want: 'fail', reason: /PDF/ }, cloakExpr: { want: 'fail', reason: /PDF/ } },
   feed_xml: { type: 'text/xml', body: rss, has: ABC, expr: XML_EXPR },
   feed_rss: { type: 'application/rss+xml', body: rss, has: ABC, expr: XML_EXPR, camofox: DOWNLOAD, camofoxExpr: DOWNLOAD },
-  xml_broken: { type: 'text/xml', body: rss.replace('</channel>', '</wrong>'), has: ABC, camofox: { want: 'fail', reason: /XML/ }, camofoxExpr: { want: 'fail', reason: /XML/ } },
+  xml_broken: { type: 'text/xml', body: rss.replace('</channel>', '</wrong>'), has: ABC, auto: {}, camofox: { want: 'fail', reason: /XML/ }, camofoxExpr: { want: 'fail', reason: /XML/ } },
 
   // ── Images and videos: no text, said at once ──
   picture: { type: 'image/png', body: PNG, want: 'fail', reason: /image/, maxMs: 6000 },
@@ -104,7 +105,7 @@ export const PAGES = {
 
   // ── Block pages and pages that only talk about them ──
   block_403: { status: 403, body: page(`<h1>Nur für Menschen</h1><p>${'Bitte warten Sie einen Moment und versuchen Sie es erneut. '.repeat(10)}</p>`), want: 'fail', reason: /HTTP 403/, expr: "document.querySelector('h1')" },
-  block_429: { status: 429, body: page('<h1>429 Too Many Requests</h1>'), want: 'fail', reason: /HTTP 429/, expr: "document.querySelector('h1')" },
+  block_429: { status: 429, body: page('<h1>429 Too Many Requests</h1>'), want: 'fail', reason: /HTTP 429/, expr: "document.querySelector('h1')", auto: {} },
   block_200: { body: page('<h1>example.com</h1><p>Performing security verification. This website uses a security service to protect against malicious bots. This page is displayed while the website verifies you are not a bot.</p><p>Ray ID: 8f2a</p><p>Performance and security by Cloudflare</p>'), want: 'fail', reason: /challenge/, expr: "document.querySelector('h1')" },
   block_200_js: { body: page('<p>Please enable JavaScript to view the page content. Your support ID is: 1234567890.</p>'), want: 'fail', expr: "document.querySelector('p')" },
   block_200_reddit: { body: page("<h1>Whoa there, pardner!</h1><p>Our site is for people, but not for bots. You've been blocked by network security. To continue, log in to your account or use your developer token.</p>"), want: 'fail', reason: /challenge/, expr: "document.querySelector('p')" },
@@ -117,7 +118,8 @@ export const PAGES = {
   soft_404: { status: 404, body: page(`<h1>Page not found</h1><p>${S.repeat(4)}</p>`), want: 'warn', expr: false },
   empty: { body: page(''), want: 'fail' },
   empty_shell: { body: page('<noscript>Enable JavaScript</noscript><div id="root"></div>'), want: 'fail' },
-  only_menu: { body: page(`${menu(30)}<div id="root">Loading…</div><script>1</script>`), want: 'warn', expr: false },
+  only_menu: { body: page(`${menu(30)}<div id="root">Loading…</div><script>1</script>`), want: 'warn', expr: false, auto: {} },
+  menu_in_firefox: { body: page(`${menu(30)}<div id="root">Loading…</div><script>if (!/Firefox/.test(navigator.userAgent)) document.getElementById('root').innerHTML = ${JSON.stringify(article())};</script>`), has: ABC, expr: false, camofox: { want: 'warn', has: [] }, auto: {} },
   short_html: { body: page('<h1>Opening hours</h1><p>ALPHA Mon-Fri 9-18.</p>'), want: 'fail', reason: /too short/, expr: false },
   password: { status: 401, headers: { 'www-authenticate': 'Basic realm="x"' }, body: page('<h1>401</h1>'), want: 'fail', cloak: { want: 'fail', reason: /user ?name and password/ } },
 
