@@ -35,9 +35,11 @@ Subcomandi:
 Flags per "search":
   --query <query>            Apre un nuovo gruppo di ricerca (modalita multi-query)
   --lang <code>              Lingua (es. it, en, fr, de...)
-  --categories <csv>         Categorie (general, news, images, videos, files, social, music)
+  --categories <csv>         Categorie (general, news, images, videos, files, social media, music,
+                             it, science, map...)
   --time-range <range>       time_range (day, week, month, year)
-  --engines <csv>            Restringe a motori specifici (default: tutti gli abilitati)
+  --engines <csv>            Solo questi motori, anche insieme a --categories (default: tutti
+                             gli abilitati)
   --page <n>                 Numero pagina (default: 1)
   --limit <n>                Massimo risultati per query (0 = tutti; default: 20, o meno
                              se l'uscita supera 28000 caratteri)
@@ -132,20 +134,99 @@ function parseQueryGroups(args) {
   return groups;
 }
 
+const splitList = (csv) => (csv || "").split(",").map((e) => e.trim()).filter(Boolean);
+const normName = (name) => name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+// The name as SearXNG writes it: capitals and separators do not matter ("Brave Images" is "brave.images").
+function findName(name, known) {
+  const lower = name.toLowerCase();
+  if (known.includes(lower)) return lower;
+  const same = known.filter((k) => normName(k) === normName(name));
+  return same.length === 1 ? same[0] : null;
+}
+
+// Known names that share a word, or the beginning of one, with a wrong name: the closest first.
+function similarNames(name, known) {
+  const words = normName(name).split(" ").filter((w) => w.length > 1);
+  const score = (k) => {
+    const other = normName(k).split(" ").filter((w) => w.length > 1);
+    return words.reduce((sum, w) => {
+      if (other.includes(w)) return sum + 2;
+      return sum + (other.some((o) => Math.min(o.length, w.length) > 2 && (o.startsWith(w) || w.startsWith(o))) ? 1 : 0);
+    }, 0);
+  };
+  return known
+    .map((k) => ({ k, s: score(k) }))
+    .filter((x) => x.s > 0)
+    .sort((a, b) => b.s - a.s)
+    .slice(0, 6)
+    .map((x) => x.k);
+}
+
+// SearXNG ignores the engines and categories it does not know without saying it, and with none left it
+// searches everywhere: the names are checked before the first query, so a wrong one costs no search.
+async function checkNames(groups) {
+  if (!groups.some(({ flags }) => splitList(flags.engines).length || splitList(flags.categories).length)) return;
+  const cfg = await loadConfig({ recover: true });
+  if (!cfg) return;
+  // The order decides which similar names are suggested first: shorter categories, enabled engines.
+  const categories = [...cfg.categories].sort((a, b) => a.length - b.length);
+  const engines = [...cfg.engines].sort((a, b) => Number(b.enabled) - Number(a.enabled));
+  const inCategories = (cats) => engines.filter((e) => (e.categories || []).some((c) => cats.includes(c))).map((e) => e.name);
+
+  for (const { query, flags } of groups) {
+    const notes = [];
+    const resolve = (flag, what, known, available) => {
+      const asked = splitList(flags[flag]);
+      if (!asked.length || !known.length) return asked;
+      const wrong = asked.filter((n) => !findName(n, known));
+      if (wrong.length) {
+        const hints = [...new Set(wrong.flatMap((n) => similarNames(n, known)))];
+        const names = wrong.map((n) => `"${n}"`).join(", ");
+        const instead = hints.length ? `similar names: ${hints.join(", ")}` : `available: ${available().join(", ")}`;
+        if (wrong.length === asked.length) {
+          fail(`No search was run: SearXNG has no ${what} called ${names} (query "${query}"); ${instead}. Correct --${flag} or leave it out.`);
+        }
+        notes.push(`${names} left out: SearXNG has no ${what} with this name (${instead}).`);
+      }
+      const found = [...new Set(asked.map((n) => findName(n, known)).filter(Boolean))];
+      flags[flag] = found.join(",");
+      return found;
+    };
+    const cats = resolve("categories", "category", categories, () => categories);
+    const fit = inCategories(cats);
+    const names = resolve("engines", "engine", [...new Set([...fit, ...engines.map((e) => e.name)])], () =>
+      searchEngines(cfg, cats.length ? cats : ["general"]).slice(0, 15)
+    );
+    // "general" is the default, often written without meaning it.
+    if (names.length && cats.length && !cats.includes("general")) {
+      const others = names.filter((n) => !fit.includes(n));
+      if (others.length) {
+        const hints = [...new Set(others.flatMap((n) => similarNames(n, fit)))].slice(0, 5);
+        notes.push(
+          `${others.join(", ")} is not in the category ${cats.join(", ")}: its results may be of another kind${hints.length ? ` (in that category: ${hints.join(", ")})` : ""}.`
+        );
+      }
+    }
+    if (notes.length) flags.name_warning = notes.join(" ");
+  }
+}
+
 async function searchOne(query, flags) {
   const params = new URLSearchParams();
   params.set("q", query);
   params.set("format", "json");
   if (flags.lang) params.set("language", flags.lang);
-  if (flags.categories) params.set("categories", flags.categories);
   if (flags.time_range) params.set("time_range", flags.time_range);
   // Asked together with other engines, an unreliable one is removed; asked alone, it is used with a warning.
-  const asked = (flags.engines || "").split(",").map((e) => e.trim()).filter(Boolean);
+  const asked = splitList(flags.engines);
   const reliable = asked.filter((e) => !isUnreliable(e));
   const onlyUnreliable = asked.length > 0 && !reliable.length;
   const engines = (onlyUnreliable ? asked : reliable).join(",");
+  // Never both: SearXNG adds to "engines" all the engines of the "categories" given.
   if (engines) params.set("engines", engines);
-  // Also with "engines": SearXNG adds to them all the engines of the "categories" given.
+  else if (flags.categories) params.set("categories", flags.categories);
+  // Also with "engines": if SearXNG knows none of them, it searches everywhere (see checkNames).
   if (!onlyUnreliable) params.set("disabled_engines", UNRELIABLE_ENGINES.map((e) => `${e}__general`).join(","));
   if (flags.page) params.set("pageno", flags.page);
 
@@ -241,6 +322,12 @@ async function searchOne(query, flags) {
   } else if (reliable.length < asked.length) {
     out.warning = [`${asked.filter(isUnreliable).join(", ")} was left out: ${unreliableNote}.`, out.warning].filter(Boolean).join(" ");
   }
+  // Only when the names could not be checked before the search (no GET /config).
+  const notAsked = engines && !config ? enginesOf(all).filter((e) => !splitList(engines).includes(e)) : [];
+  if (notAsked.length) {
+    out.warning = [`SearXNG did not restrict the search to ${engines}: results also come from ${notAsked.join(", ")}. Check the names of the engines.`, out.warning].filter(Boolean).join(" ");
+  }
+  if (flags.name_warning) out.warning = [flags.name_warning, out.warning].filter(Boolean).join(" ");
   if (data.suggestions?.length) out.suggestions = data.suggestions;
   if (data.corrections?.length) out.corrections = data.corrections;
   const answers = (data.answers || [])
@@ -297,19 +384,39 @@ const NON_SEARCH_ENGINES = /currency|lingva|mozhi|translat|dictzone|wolframalpha
 const WEB_ENGINES = ["google", "startpage", "google cse", "mojeek", "yandex", "seznam", "presearch", "brave", "duckduckgo", "qwant", "yahoo"];
 const webRank = (n) => (WEB_ENGINES.includes(n) ? WEB_ENGINES.indexOf(n) : WEB_ENGINES.length);
 async function otherEngines(failed, categories) {
-  try {
+  const cfg = await loadConfig();
+  return cfg ? searchEngines(cfg, splitList(categories)).filter((n) => !failed.has(n)) : [];
+}
+
+function searchEngines(cfg, cats) {
+  return cfg.engines
+    .filter((e) => e.enabled && !isUnreliable(e.name) && !NON_SEARCH_ENGINES.test(e.name))
+    .filter((e) => (e.categories || []).some((c) => cats.includes(c)))
+    .map((e) => e.name)
+    .sort((a, b) => webRank(a) - webRank(b));
+}
+
+// GET /config of the instance, read once: every engine and category it knows, also the disabled ones
+// ("engines" can use them). Null if the instance does not expose it.
+let config;
+async function loadConfig({ recover = false } = {}) {
+  if (config !== undefined) return config;
+  const get = async () => {
     const res = await fetch(`${SEARXNG_BASE}/config`, { signal: AbortSignal.timeout(5000) });
-    if (!res.ok) return [];
-    const cfg = await res.json();
-    const cats = categories.split(",").map((c) => c.trim());
-    return (cfg.engines || [])
-      .filter((e) => e.enabled && !failed.has(e.name) && !isUnreliable(e.name) && !NON_SEARCH_ENGINES.test(e.name))
-      .filter((e) => (e.categories || []).some((c) => cats.includes(c)))
-      .map((e) => e.name)
-      .sort((a, b) => webRank(a) - webRank(b));
-  } catch {
-    return [];
+    const cfg = res.ok ? await res.json().catch(() => null) : null;
+    return Array.isArray(cfg?.engines) ? { engines: cfg.engines, categories: cfg.categories || [] } : null;
+  };
+  try {
+    config = await get();
+  } catch (err) {
+    config = null;
+    // SearXNG is down (a timeout only means that it is slow): same recovery as a search.
+    if (recover && err?.name !== "TimeoutError" && err?.name !== "AbortError") {
+      if (!(await recoverOnce())) fail(`Connection to SearXNG failed: ${err.message}`);
+      config = await get().catch(() => null);
+    }
   }
+  return config;
 }
 
 // Keeps the original keys and adds the ones SearXNG fills per result type.
@@ -359,6 +466,8 @@ async function cmdSearch() {
     }
     groups = [{ query: raw[0], flags: parseFlags(raw.slice(1)) }];
   }
+
+  await checkNames(groups);
 
   const delayMs = Number(process.env.SEARXNG_QUERY_DELAY ?? 3000);
   const results = [];
