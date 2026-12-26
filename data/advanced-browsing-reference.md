@@ -64,6 +64,8 @@ exec node <skill_dir>/scripts/camofox/camofox.mjs tab close <tabId>
 
 > **HTTP status:** On Camofox 1.15+, `tab open`, `evaluate`, `snapshot` and `readability` also return `httpStatus` and `navigationOk`. A status of 400 or higher does not always mean failure (some sites serve real content with a 403 after a challenge), so check the content too: with such a status `evaluate` and `readability` add `pageChars`, the length of the whole page (a 403, 429 or 503 with a short page is a challenge or a block page).
 
+> **Intermediate pages:** `readability`, `evaluate`, `snapshot`, `screenshot` and `tab open --wait` wait for the real page when the site first shows the Anubis verification (at most 25s) or the cookie page of YouTube/Google (the optional cookies are refused). When the real page does not open, the result has `interstitial` (`anubis` or `google-consent`): the content is not the page you asked for.
+
 > **Storage:** Camofox persists cookies and localStorage of every visited site and never prunes them; a large file can exhaust the server heap when the session is recreated. `camofox.mjs` therefore resets the stored state automatically every 7 days (only when no session is active; consent banners and anti-bot cookies are regenerated on the next visit). `CAMOFOX_STORAGE_MAX_AGE_DAYS` changes the interval (`0` disables it), `CAMOFOX_STORAGE_MARKER` the marker file (default `~/.cache/browser-search/camofox-storage-reset`).
 
 > **Several agents together:** the scripts coordinate by themselves through small files in `~/.browser-search/coordination` (same user, same computer). Starting or repairing Camofox is done by one process at a time, and only when no process has got an answer from it for 8 s (20 s if the session was not open). A repair closes every open tab, also the ones left by `tab open`: if a `tabId` is no longer valid, open the page again.
@@ -124,7 +126,7 @@ exec node <skill_dir>/scripts/cloak/cloak-fetch.mjs "https://example.com" --form
 exec node <skill_dir>/scripts/cloak/cloak-fetch.mjs "https://example.com" --format markdown
 ```
 
-Every result has `httpStatus`, `challenge` (anti-bot system detected, or null) and `challengeResolved`; with HTTP 400 or higher also `pageChars`, the length of the whole page. With `--format readability`, `publishedTime` and `byline` come from the page metadata when it has them.
+Every result has `httpStatus`, `challenge` (anti-bot system detected, or null) and `challengeResolved`; with HTTP 400 or higher also `pageChars`, the length of the whole page. `interstitial` (`anubis` or `google-consent`) appears only when the page read is still the Anubis verification or the cookie page of YouTube/Google, not the one you asked for. With `--format readability`, `publishedTime` and `byline` come from the page metadata when it has them.
 
 ```bash
 # Evaluate a JS expression on the loaded page (DOM element → its text, object → JSON)

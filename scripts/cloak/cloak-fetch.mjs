@@ -6,6 +6,7 @@
 // v2.2.0 — Several URLs in one browser, bounded networkidle wait, readability format.
 
 import { detectChallenge, extractState, waitForChallenge } from './challenges.mjs';
+import { passInterstitial } from '../lib/interstitial.mjs';
 import { validateUrlWithDns } from './lib/url-validation.mjs';
 import { RateLimiter } from './lib/rate-limiter.mjs';
 import { acquireSession } from './lib/session.mjs';
@@ -231,6 +232,21 @@ async function waitForSettle(page, maxMs) {
   }
 }
 
+// Some pages (YouTube) stay still for a moment with nearly no text, or with the consent box alone, before
+// showing the rest. Waits up to maxMs for the text of the page, banners excluded. A page with its text
+// returns at once, and so do text files and JSON, which can really be short.
+async function waitForPageText(page, maxMs) {
+  const deadline = Date.now() + maxMs;
+  let waited = false;
+  while (Date.now() < deadline) {
+    const r = await page.evaluate(`document.contentType === 'text/html' ? ${PAGE_TEXT_EXPR} : null`).catch(() => undefined);
+    if (r === null || r?.text.trim().length >= PARTIAL_MIN_CHARS) break;
+    waited = true;
+    await sleep(300);
+  }
+  if (waited) await waitForSettle(page, 1000);
+}
+
 // Markdown through markitdown (Python). The HTML goes on stdin: execFile has no "input" option,
 // so it used to wait for stdin until its timeout. Missing markitdown → null (caller falls back).
 function runMarkitdown(html, timeoutMs = 45000) {
@@ -392,6 +408,13 @@ async function fetchInContext(context, url, opts, existingPage = null) {
 
     await waitForSettle(page, opts.wait);
 
+    // Anubis verification, cookie page of Google/YouTube: the real page is waited for.
+    const passed = await passInterstitial((e) => withTimeout(page.evaluate(e), 5000, 'evaluate'), () => waitForSettle(page, 2000), 25000);
+    if (passed) process.stderr.write(JSON.stringify({ interstitial: passed.type, passed: passed.passed }) + '\n');
+
+    // An error page is short and stays so.
+    if (passed?.passed || !(navResponse?.status?.() >= 400)) await waitForPageText(page, 4000);
+
     if (opts.scroll) {
       let prev = 0;
       for (let i = 0; i < 5; i++) {
@@ -439,7 +462,9 @@ async function fetchInContext(context, url, opts, existingPage = null) {
       content = await pageText(page);
     }
 
-    const httpStatus = navResponse?.status?.() ?? null;
+    const interstitial = passed && !passed.passed ? passed.type : null;
+    // After an intermediate page the first response says nothing about the page that was read.
+    const httpStatus = passed?.passed ? passed.httpStatus : (navResponse?.status?.() ?? null);
     // With an HTTP error the length of the whole page tells a block page (short) from real content.
     const pageChars = httpStatus >= 400 ? (await withTimeout(pageText(page), 5000, 'text').catch(() => '')).trim().length : null;
 
@@ -455,6 +480,7 @@ async function fetchInContext(context, url, opts, existingPage = null) {
       chars: (content || '').length,
       challenge: challenge.detected ? { strategy: challenge.strategy } : null,
       challengeResolved: challenge.resolved,
+      ...(interstitial ? { interstitial } : {}),
       ...(opts.expr && !String(content || '').trim() ? { exprEmpty: true } : {}),
       ...(exprError ? { exprError } : {}),
       ...meta,
