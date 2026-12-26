@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { eventSince, lockedByOthers, RUN_ID, serviceKey } from './lib/coordination.mjs';
+import { interstitialReason } from './lib/interstitial.mjs';
 import { snapshotToText } from './lib/snapshot-text.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
@@ -48,6 +49,7 @@ BEHAVIOR:
     A PDF is read from the browser's PDF viewer, every page (source "camofox-pdf").
   - Every URL that fails is retried automatically with CloakBrowser, all in one browser.
     HTTP 403, 429 or 503 with a short page is a failure too: it is a challenge or a block page.
+    The Anubis verification and the cookie page of YouTube/Google are passed (cookies refused) before reading.
     With --expr only URLs that look blocked (HTTP >= 400, error page, page not loaded)
     are retried, and CloakBrowser evaluates the same expression. On a loaded page null or
     '' is a failure (check the selector); an empty list is a valid result with a "warning".
@@ -348,7 +350,7 @@ async function camofoxExpr(url, opts, ctx, steps, start) {
 
   const s1 = await run(CAMOFOX, ['evaluate', url, opts.expr], { timeout: t, env: CHILD_ENV });
   const v1 = httpStatusOf(s1.data); if (v1 !== null) ctx.httpStatus = v1;
-  const block1 = blockReason(v1, s1.data?.pageChars);
+  const block1 = interstitialReason(s1.data?.interstitial) || blockReason(v1, s1.data?.pageChars);
   if (block1) return blockedPage('camofox-evaluate', s1, block1);
   let str = tryResult('camofox-evaluate', s1);
   if (str !== null) return finish(url, steps, start, ctx, { ok: true, content: str, chars: str.length, source: 'camofox-evaluate' });
@@ -363,6 +365,11 @@ async function camofoxExpr(url, opts, ctx, steps, start) {
   let block2 = null;
   const open = await run(CAMOFOX, ['tab', 'open', url, '--wait'], { timeout: t, env: CHILD_ENV });
   const v2 = httpStatusOf(open.data); if (v2 !== null) ctx.httpStatus = v2;
+  const stuck2 = interstitialReason(open.data?.interstitial);
+  if (stuck2) {
+    await run(CAMOFOX, ['tab', 'close', open.data.tabId], { timeout: 5000, env: CHILD_ENV });
+    return blockedPage('camofox-tab', open, stuck2);
+  }
   if (open.data?.tabId) {
     const s2 = await run(CAMOFOX, ['tab', 'evaluate', open.data.tabId, opts.expr], { timeout: 15000, env: CHILD_ENV });
     s2.elapsedMs += open.elapsedMs;
@@ -434,7 +441,7 @@ async function camofoxRead(url, opts, ctx, steps, start) {
   let reason = s1.reason || item?.error || (item?.consentBanner ? 'only the cookie/consent banner was read, not the page' : 'no content');
   // Length of the whole page: an article can be a small part of it.
   const pageChars = item?.pageChars || rendered?.length || candidates[0]?.content.length || 0;
-  const block = blockReason(ctx.httpStatus, pageChars);
+  const block = interstitialReason(item?.interstitial) || blockReason(ctx.httpStatus, pageChars);
   for (const c of candidates) {
     const poor = (c.pdf ? null : block) || isPoorContent(c.content, opts.minChars, url);
     if (!poor) {
@@ -452,7 +459,7 @@ async function camofoxRead(url, opts, ctx, steps, start) {
   return finish(url, steps, start, ctx, {
     ok: false, content: best?.content || null, chars: best?.content.length || 0, title, source: best?.source || 'camofox',
     reason,
-    blocked: loadFailed || (ctx.httpStatus !== null && ctx.httpStatus >= 400) || isErrorPage(best?.content),
+    blocked: loadFailed || !!item?.interstitial || (ctx.httpStatus !== null && ctx.httpStatus >= 400) || isErrorPage(best?.content),
   });
 }
 
@@ -544,7 +551,8 @@ async function processCloak(urls, opts) {
       step.reason = it?.error || globalReason;
       return { url, ok: false, content: null, chars: 0, reason: step.reason, source: 'cloak', steps: [step] };
     }
-    const block = it.challengeResolved || it.download ? null : blockReason(it.httpStatus, it.pageChars);
+    const block = interstitialReason(it.interstitial)
+      || (it.challengeResolved || it.download ? null : blockReason(it.httpStatus, it.pageChars));
     let poor = block || (opts.expr
       ? (it.exprError ? `expression failed: ${it.exprError}`
         : it.exprEmpty ? 'expression returned nothing: check the selector, or the element is not on the page (login, age gate, consent wall)'

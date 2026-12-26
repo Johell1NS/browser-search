@@ -6,7 +6,7 @@
 // long, no page content inside). When in doubt nothing is removed: a banner left in the text is a
 // nuisance, page content removed by mistake is a loss.
 const FIND_BANNERS = `(() => {
-  const known = '#onetrust-consent-sdk, #fides-overlay, #CybotCookiebotDialog, #didomi-host, #usercentrics-root, #iubenda-cs-banner, #cl-consent, #cmpbox, #cmpbox2, #qc-cmp2-container, .qc-cmp2-container, .fc-consent-root, .cky-consent-container, .osano-cm-window, .cmplz-cookiebanner, #BorlabsCookieBox, #tarteaucitronRoot, #axeptio_overlay, #cookiescript_injected, #cookie-law-info-bar, #truste-consent-track, [id^="sp_message_container"]';
+  const known = '#onetrust-consent-sdk, #fides-overlay, #CybotCookiebotDialog, #didomi-host, #usercentrics-root, #iubenda-cs-banner, #cl-consent, #cmpbox, #cmpbox2, #qc-cmp2-container, .qc-cmp2-container, .fc-consent-root, .cky-consent-container, .osano-cm-window, .cmplz-cookiebanner, #BorlabsCookieBox, #tarteaucitronRoot, #axeptio_overlay, #cookiescript_injected, #cookie-law-info-bar, #truste-consent-track, ytd-consent-bump-v2-lightbox, [id^="sp_message_container"]';
   const named = /consent|cookie|gdpr|(^|[-_ ])cmp([-_ ]|$)/i;
   const namedPrivacy = /privacy/i;
   const words = /cookie|consent|privacy|gdpr|datenschutz|einwillig/i;

@@ -6,6 +6,7 @@ import { tmpdir, homedir } from "node:os";
 import { execSync } from "node:child_process";
 import * as client from "./camofox-client.mjs";
 import { domToText } from "./page-clone.mjs";
+import { passInterstitial } from "../lib/interstitial.mjs";
 import { acquireLock, eventSince, lastSeen, lockedByOthers, markEvent } from "../lib/coordination.mjs";
 
 const subcommand = process.argv[2];
@@ -544,6 +545,23 @@ function isRetryableGone(err) {
 // it would kill the other processes' tabs. The URL fails and the caller handles it.
 const NO_RECOVERY = !!process.env.CAMOFOX_NO_RECOVERY;
 
+// Pagina intermedia (verifica Anubis, consenso ai cookie di Google/YouTube) al posto di quella chiesta: si
+// aspetta quella vera, lasciando 5 s della scadenza interna per leggerla. Se non arriva, tab.interstitial
+// dice a chi chiama che il contenuto non e' quello della pagina.
+async function passInterstitialTab(tab) {
+  const left = deadlineMs > 0 ? deadlineMs - process.uptime() * 1000 - 5000 : Infinity;
+  const res = await passInterstitial(
+    async (expression) => (await client.evaluate(tab.tabId, expression))?.result,
+    () => client.waitForSettle(tab.tabId, 2000),
+    Math.min(25000, left),
+  );
+  if (!res) return;
+  client.logStep(`Pagina intermedia (${res.type}): ${res.passed ? "superata" : "non superata"}`);
+  // Lo stato HTTP era quello della pagina intermedia.
+  if (res.passed) tab.httpStatus = res.httpStatus ?? undefined;
+  else tab.interstitial = res.type;
+}
+
 async function withRecoverableTab(url, fn, { waitMs = 0, maxRetries = 1 } = {}) {
   let tab;
   let retried = false;
@@ -577,6 +595,7 @@ async function withRecoverableTab(url, fn, { waitMs = 0, maxRetries = 1 } = {}) 
   }
   try {
     if (waitMs > 0) await client.waitForSettle(tab.tabId, waitMs);
+    await passInterstitialTab(tab);
     return await fn(tab.tabId, tab);
   } finally {
     try { await closeTrackedTab(tab.tabId); } catch {}
@@ -588,6 +607,7 @@ function navStatus(tab) {
   const out = {};
   if (tab?.httpStatus !== undefined) out.httpStatus = tab.httpStatus;
   if (tab?.navigationOk !== undefined) out.navigationOk = tab.navigationOk;
+  if (tab?.interstitial) out.interstitial = tab.interstitial;
   return out;
 }
 
@@ -859,7 +879,10 @@ async function cmdTab(sub, args) {
           throw err;
         }
       }
-      if (waitMs > 0) await client.waitForSettle(tab.tabId, waitMs);
+      if (waitMs > 0) {
+        await client.waitForSettle(tab.tabId, waitMs);
+        await passInterstitialTab(tab);
+      }
       openTabs.delete(tab.tabId); // deve restare aperta per i comandi successivi
       ok({ tabId: tab.tabId, url: tab.url || url, ...navStatus(tab) });
       return;
