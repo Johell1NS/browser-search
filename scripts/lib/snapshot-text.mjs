@@ -54,6 +54,18 @@ function lines(node) {
   return inner;
 }
 
+// An iframe with a consent box: it speaks of cookies from the start, it is not long and it has something to press.
+function isConsentFrame(node) {
+  const has = (n) => n.role === 'button' || n.role === 'checkbox' || n.children.some(has);
+  const text = lines(node).join(' ');
+  return /cookie|consent|privacy/i.test(text.slice(0, 300)) && text.length <= 6000 && has(node);
+}
+
+function withoutConsentFrames(node) {
+  node.children = node.children.filter((c) => c.role !== 'iframe' || !isConsentFrame(c));
+  node.children.forEach(withoutConsentFrames);
+}
+
 function iframeLines(node) {
   return node.role === 'iframe' ? lines(node) : node.children.flatMap(iframeLines);
 }
@@ -69,6 +81,7 @@ export function snapshotToText(snapshot) {
     path[path.length - 1].children.push(node);
     path.push(node);
   }
+  withoutConsentFrames(root);
   // Lines with only spaces or icon-font characters (the private use area) say nothing.
   const join = (list) => list.filter((t) => /[^\s\u200B\uE000-\uF8FF]/.test(t)).join('\n').trim();
   return { text: join(lines(root)), iframeChars: join(iframeLines(root)).length };

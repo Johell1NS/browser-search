@@ -5,7 +5,7 @@ import { dirname, join, basename } from "node:path";
 import { tmpdir, homedir } from "node:os";
 import { execSync } from "node:child_process";
 import * as client from "./camofox-client.mjs";
-import { withExprError, XML_PAGE_FN } from "./page-clone.mjs";
+import { MAIN_WAIT_MS, ONLY_MENU_CHARS, withExprError, XML_PAGE_FN } from "./page-clone.mjs";
 import { INCOMPLETE, PAGE_STATUS_EXPR, passInterstitial } from "../lib/interstitial.mjs";
 import { acquireLock, eventSince, lastSeen, lockedByOthers, markEvent } from "../lib/coordination.mjs";
 
@@ -51,13 +51,13 @@ async function abortAndExit(reason, code, pendingGraceMs = 20000) {
   process.exit(code);
 }
 
-process.on("SIGTERM", () => abortAndExit("interrotto (SIGTERM)", 143));
-process.on("SIGINT", () => abortAndExit("interrotto (SIGINT)", 130));
+process.on("SIGTERM", () => abortAndExit("interrupted (SIGTERM)", 143));
+process.on("SIGINT", () => abortAndExit("interrupted (SIGINT)", 130));
 const deadlineMs = parseInt(process.env.CAMOFOX_DEADLINE_MS, 10);
 // The caller kills the process soon after the deadline: the wait for a pending tab must fit in that margin.
 if (deadlineMs > 0) {
   const graceMs = Math.max(0, parseInt(process.env.CAMOFOX_DEADLINE_GRACE_MS, 10) || 20000);
-  setTimeout(() => abortAndExit(`timeout dopo ${deadlineMs} ms`, 1, graceMs), deadlineMs).unref();
+  setTimeout(() => abortAndExit(`timeout after ${deadlineMs} ms`, 1, graceMs), deadlineMs).unref();
 }
 
 // Lo storage persistito (cookie + localStorage di ogni sito) cresce senza limite e il server lo
@@ -448,7 +448,7 @@ const failedFast = (startedAt) => Date.now() - startedAt < 10000;
 
 // Sonda: se una tab su una pagina banale si apre, il browser e' sano e il problema e' l'URL.
 // Con urlToCheck, nella stessa tab si controlla anche se quell'URL e' un file da scaricare.
-async function isBrowserStuck(urlToCheck = null) {
+async function isBrowserStuck(urlToCheck = null, triesLeft = 2) {
   let tab;
   try {
     tab = await openTestTab((await hasOpenSession()) ? WARM_TAB_MS : COLD_TAB_MS);
@@ -462,9 +462,16 @@ async function isBrowserStuck(urlToCheck = null) {
   } finally {
     try { await closeTrackedTab(tab.tabId); } catch {}
   }
+  // La tab di prova e' stata chiusa con le altre dal server (vedi isTabGone): si controlla di nuovo con una nuova.
+  if (file === TAB_GONE) return triesLeft > 0 ? isBrowserStuck(urlToCheck, triesLeft - 1) : false;
   if (file) throw new Error(`file download: the site sends this URL as a file that Firefox does not show (${file.filename}, ${file.bytes} bytes), so Camofox cannot read it`);
   return false;
 }
+
+// Dopo 3 aperture fallite di fila (file da scaricare, siti morti), anche di processi diversi, il server chiude la sessione
+// con tutte le sue tab: chi ne stava usando una riceve 404, 410 o 503, e non dice niente sull'URL.
+const TAB_GONE = Symbol("tab gone");
+const isTabGone = (err) => [404, 410, 503].includes(err?.status);
 
 // Firefox scarica i tipi di contenuto che non sa mostrare (es. application/vnd.api+json) e il server risponde
 // col solito 500 senza motivo. Navigando da una tab gia' aperta il download resta invece registrato nella tab.
@@ -473,6 +480,7 @@ async function downloadedFile(tabId, url) {
     await client.request("POST", `/tabs/${tabId}/navigate`, { body: { userId: client.USER_ID, url }, timeoutMs: 8000 });
     return null;
   } catch (err) {
+    if (isTabGone(err)) return TAB_GONE;
     if (err.status !== 500) return null;
   }
   // Il download compare nell'elenco solo a salvataggio finito.
@@ -480,7 +488,7 @@ async function downloadedFile(tabId, url) {
     try {
       const file = (await client.downloads(tabId))?.downloads?.[0];
       if (file) return file;
-    } catch { return null; }
+    } catch (err) { return isTabGone(err) ? TAB_GONE : null; }
     await new Promise((r) => setTimeout(r, 400));
   }
   return null;
@@ -697,6 +705,8 @@ async function readPdfText(tabId, { budgetMs = 20000, firefoxOnly = false } = {}
   }
 }
 
+// Una pagina di blocco o di verifica e' piu' corta di cosi'.
+const SHORT_PAGE_CHARS = 3000;
 const NO_PDF_TEXT = "no text in the PDF: it may be a scan";
 const BAD_XML = "the XML of this URL has a syntax error, so Firefox shows only the error";
 
@@ -750,6 +760,8 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
       let wrongBlock = false;
       let partial = false;
       let consentBanner = '';
+      let kind = null;
+      let mainChars = null;
 
       await withRecoverableTab(url, async (tabId, tab) => {
         navInfo = navStatus(tab);
@@ -765,6 +777,20 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
           client.logStep(xml.malformed ? "XML con errori di sintassi" : `XML: ${xml.text.length} caratteri`);
           pageChars = xml.text?.length || 0;
           return;
+        }
+        // Immagine, video o suono: non c'e' testo. File di testo: e' gia' il contenuto, senza menu ne' articolo da cercare.
+        kind = await client.pageKind(tabId);
+        if (kind?.media) return;
+        if (kind?.text) {
+          renderedText = (await client.pageText(tabId)).text;
+          pageChars = renderedText?.trim().length || 0;
+          return;
+        }
+        // Una pagina che si disegna con gli script per qualche secondo mostra solo il menu: si aspetta il resto,
+        // lasciando 10 s della scadenza interna per leggerlo.
+        if (!(navInfo.httpStatus >= 400)) {
+          const left = deadlineMs > 0 ? deadlineMs - process.uptime() * 1000 - 10000 : Infinity;
+          mainChars = await client.waitForMain(tabId, Math.min(MAIN_WAIT_MS, left));
         }
         let fuller = null;
         const maxAttempts = 2;
@@ -810,15 +836,23 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
             ? `Readability troppo corta (${readabilityResult.text.trim().length} caratteri, ${own} utili, pagina ${pageChars}), fallback a snapshot e testo nella stessa tab...`
             : "Readability → null, fallback a snapshot e testo nella stessa tab...");
           try {
-            snapshotResult = await client.snapshot(tabId);
-          } catch (err) {
-            snapshotError = err.message;
-          }
-          try {
-            const t = await client.pageText(tabId);
+            const t = await client.pageText(tabId, { panels: true });
             renderedText = t.text;
             consentBanner = t.banner;
           } catch { /* il testo e' solo un ulteriore fallback */ }
+          // Il testo della pagina non vede i componenti web e i frame: se il contenuto e' li', lo snapshot (lento) non serve.
+          const embedded = await client.embeddedText(tabId);
+          const shown = renderedText?.trim().length || 0;
+          if (embedded.length >= Math.max(minChars, 1) && (shown < minChars || embedded.length > shown)) {
+            renderedText = [renderedText?.trim(), embedded].filter(Boolean).join("\n\n");
+            pageChars = Math.max(pageChars, renderedText.length);
+          } else {
+            try {
+              snapshotResult = await client.snapshot(tabId);
+            } catch (err) {
+              snapshotError = err.message;
+            }
+          }
         } else if (fuller) {
           // Readability ha perso dei paragrafi dell'articolo: vale il testo che li contiene tutti.
           client.logStep(`Readability incompleta (mancano ${fuller.lost} caratteri di testo), uso il testo del contenuto principale`);
@@ -832,6 +866,9 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
       else if (pdf) item.pdfError = pdf.error || NO_PDF_TEXT;
       if (xml?.text) item.xml = xml;
       else if (xml) item.error = BAD_XML;
+      if (kind?.media) item.media = kind.media;
+      if (kind?.text) item.textFile = true;
+      if (mainChars !== null && mainChars < ONLY_MENU_CHARS) item.onlyMenu = mainChars;
       if (renderedText) item.renderedText = renderedText;
       // Con un errore HTTP serve la lunghezza di tutta la pagina: una pagina corta e' il blocco, non il contenuto.
       if (navInfo.httpStatus >= 400 && pageChars) item.pageChars = pageChars;
@@ -839,7 +876,7 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
       if ((wrongBlock || partial) && renderedText) item.partialReadability = true;
       if (snapshotError) item.snapshotError = snapshotError;
       if (readabilityError) item.readabilityError = readabilityError;
-      if (!pdf?.text && !xml && !readabilityResult && !snapshotResult && !renderedText) item.error = readabilityError || snapshotError || "nessun contenuto";
+      if (!pdf?.text && !xml && !kind?.media && !readabilityResult && !snapshotResult && !renderedText) item.error = readabilityError || snapshotError || "no content";
       results.push(item);
     } catch (err) {
       results.push({ url, readability: null, snapshot: null, error: err.message });
@@ -863,10 +900,15 @@ async function cmdEvaluate(url, expression) {
       return Object.assign(item, await evaluateExpr(tabId, expression));
     }
     if ((await readXml(tabId))?.malformed) return { url, result: null, xmlError: BAD_XML, ...navStatus(tab) };
+    const media = (await client.pageKind(tabId))?.media;
+    if (media) return { url, result: null, media, ...navStatus(tab) };
     const item = { url, ...(await evaluateExpr(tabId, expression)), ...navStatus(tab) };
-    if (item.httpStatus >= 400) {
-      try { item.pageChars = (await client.pageText(tabId)).text.trim().length; } catch { /* solo un dato in piu' */ }
-    }
+    // Il risultato non dice se la pagina e' quella giusta: un blocco si riconosce dal suo testo, che e' breve.
+    try {
+      const text = (await client.pageText(tabId)).text.trim();
+      item.pageChars = text.length;
+      if (text.length < SHORT_PAGE_CHARS) item.shortPage = text;
+    } catch { /* solo un dato in piu' */ }
     return item;
   }, { waitMs: 1000 });
   ok(item);

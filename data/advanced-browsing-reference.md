@@ -65,7 +65,7 @@ exec node <skill_dir>/scripts/camofox/camofox.mjs tab close <tabId>
 
 > **Forms:** `--submit` presses Enter after typing, `--clear` empties the field first. Use `tab select` for native `<select>` menus (combobox refs in the snapshot) and `tab press` for keys such as `Enter`, `Escape`, `Tab`.
 
-> **HTTP status:** On Camofox 1.15+, `tab open`, `evaluate`, `snapshot` and `readability` also return `httpStatus` and `navigationOk`. A status of 400 or higher does not always mean failure (some sites serve real content with a 403 after a challenge), so check the content too: with such a status `evaluate` and `readability` add `pageChars`, the length of the whole page (a 403, 429 or 503 with a short page is a challenge or a block page).
+> **HTTP status:** On Camofox 1.15+, `tab open`, `evaluate`, `snapshot` and `readability` also return `httpStatus` and `navigationOk`. A status of 400 or higher does not always mean failure (some sites serve real content with a 403 after a challenge), so check the content too: `pageChars` is the length of the whole page (a 401, 403, 429 or 503 with a short page is a login, a challenge or a block page). `evaluate` always gives it, with `shortPage`, the text of the page when it is under 3,000 characters: read it to be sure that the expression ran on the right page. An image, a video or a sound gives `media` with its type and no text.
 
 > **Expression errors:** when the expression of `evaluate` or `tab evaluate` fails, the result is `null` and `exprError` says why (the error thrown, a syntax error, or a value that cannot be returned). On a feed or another XML the expression can use both the XML elements (`document.querySelectorAll('item')`) and the source (`document.body.innerText`). XML with a syntax error is not shown by Firefox: `evaluate` then gives `xmlError`, and `smart-extract` reads it with CloakBrowser.
 
@@ -131,10 +131,10 @@ exec node <skill_dir>/scripts/cloak/cloak-fetch.mjs "https://example.com" --form
 exec node <skill_dir>/scripts/cloak/cloak-fetch.mjs "https://example.com" --format markdown
 ```
 
-Every result has `httpStatus`, `challenge` (anti-bot system detected, or null) and `challengeResolved`; with HTTP 400 or higher also `pageChars`, the length of the whole page. `interstitial` (`anubis` or `google-consent`) appears only when the page read is still the Anubis verification or the cookie page of YouTube/Google, not the one you asked for. With `--format readability`, `publishedTime` and `byline` come from the page metadata when it has them.
+Every result has `httpStatus`, `challenge` (anti-bot system detected, or null) and `challengeResolved`; with HTTP 400 or higher, or `--expr`, also `pageChars`, the length of the whole page (and with `--expr` `shortPage`, its text when it is under 3,000 characters). `media` is the type of an image, a video or a sound, which has no text; `textFile: true` means a text file (JSON, CSV...); `onlyMenu` is how many characters the page shows apart from its menus, when they are nearly none. `interstitial` (`anubis` or `google-consent`) appears only when the page read is still the Anubis verification or the cookie page of YouTube/Google, not the one you asked for. With `--format readability`, `publishedTime` and `byline` come from the page metadata when it has them.
 
 ```bash
-# Evaluate a JS expression on the loaded page (DOM element → its text, object → JSON)
+# Evaluate a JS expression on the loaded page (DOM element → its text, also inside lists and objects; object → JSON)
 exec node <skill_dir>/scripts/cloak/cloak-fetch.mjs "https://example.com" --expr "document.querySelector('h1')?.textContent"
 ```
 

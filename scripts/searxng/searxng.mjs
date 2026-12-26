@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { execSync } from "node:child_process";
+import { splitEquals, unknownOption, wholeNumber } from "../lib/args.mjs";
 import { acquireLock, endTurn, reserveTurn, serviceKey } from "../lib/coordination.mjs";
 
 const SEARXNG_BASE = (process.env.SEARXNG_URL || "http://127.0.0.1:8080")
@@ -89,10 +90,39 @@ function parseFlags(args) {
         break;
       }
       default:
-        fail(`Unknown flag: ${args[i]}`);
+        badFlag(args[i]);
     }
   }
   return flags;
+}
+
+const FLAGS = ["--query", "--lang", "--categories", "--time-range", "--engines", "--page", "--limit"];
+
+function badFlag(arg) {
+  fail(arg.startsWith("--")
+    ? `No search was run: ${unknownOption(arg, FLAGS)}`
+    : `No search was run: unexpected "${arg}": write the whole query between quotes`);
+}
+
+// Values that SearXNG refuses, or that would be read as something else: checked before the first query.
+const TIME_RANGES = ["day", "week", "month", "year"];
+function checkValues(groups) {
+  for (const { query, flags } of groups) {
+    const wrong = (msg) => fail(`No search was run: ${msg} (query "${query}")`);
+    if (!String(query).trim()) fail("No search was run: a query is empty");
+    for (const name of ["page", "limit"]) {
+      if (flags[name] === undefined) continue;
+      const { value, error } = wholeNumber(`--${name}`, flags[name]);
+      if (error) wrong(error);
+      flags[name] = String(value);
+    }
+    if (flags.page === "0") wrong("--page starts from 1");
+    if (flags.time_range !== undefined) {
+      const range = flags.time_range.trim().toLowerCase();
+      if (!TIME_RANGES.includes(range)) wrong(`--time-range is one of ${TIME_RANGES.join(", ")}, not "${flags.time_range}"`);
+      flags.time_range = range;
+    }
+  }
 }
 
 const FLAG_ALIASES = {
@@ -123,7 +153,7 @@ function parseQueryGroups(args) {
       if (i >= args.length) fail(`Flag ${FLAG_ALIASES[arg]} requires a value`);
       (current ? current.flags : shared)[key] = args[i];
     } else {
-      fail(`Unknown flag: ${arg}`);
+      badFlag(arg);
     }
   }
   if (!groups.length) {
@@ -212,6 +242,15 @@ async function checkNames(groups) {
   }
 }
 
+// One query that fails does not cost the results of the others. stop: the next ones would fail in the same way.
+class SearchError extends Error {
+  constructor(message, { details, stop = false } = {}) {
+    super(message);
+    this.details = details;
+    this.stop = stop;
+  }
+}
+
 async function searchOne(query, flags) {
   const params = new URLSearchParams();
   params.set("q", query);
@@ -239,17 +278,18 @@ async function searchOne(query, flags) {
   try {
     res = await get();
   } catch (err) {
-    if (isTimeout(err)) fail(`SearXNG timeout after ${TIMEOUT_MS}ms`);
+    if (isTimeout(err)) throw new SearchError(`SearXNG timeout after ${TIMEOUT_MS}ms`, { stop: true });
     if (!(await recoverOnce())) {
-      fail(`Connection to SearXNG failed: ${err.message}`);
+      throw new SearchError(`Connection to SearXNG failed: ${err.message}`, { stop: true });
     }
     try {
       res = await get();
     } catch (err2) {
-      fail(
+      throw new SearchError(
         isTimeout(err2)
           ? `SearXNG timeout after ${TIMEOUT_MS}ms`
-          : `Connection to SearXNG failed again after the recovery: ${err2.message}`
+          : `Connection to SearXNG failed again after the recovery: ${err2.message}`,
+        { stop: true }
       );
     }
   }
@@ -259,16 +299,20 @@ async function searchOne(query, flags) {
         ? " — JSON output is probably disabled: add `json` to `search.formats` in SearXNG settings.yml (see README)"
         : "";
     const body = await res.text().catch(() => null);
-    fail(`SearXNG returned HTTP ${res.status}${hint}`, body && body.slice(0, 500));
+    let why = "";
+    try { why = `: ${JSON.parse(body).error}`; } catch {}
+    // 400 is about the values of this query, the others about SearXNG itself.
+    throw new SearchError(`SearXNG returned HTTP ${res.status}${hint || why}`, { details: body && body.slice(0, 500), stop: res.status !== 400 });
   }
   let data;
   try {
     data = await res.json();
   } catch (err) {
-    fail(
+    throw new SearchError(
       isTimeout(err)
         ? `SearXNG timeout after ${TIMEOUT_MS}ms`
-        : `SearXNG returned invalid JSON: ${err.message}`
+        : `SearXNG returned invalid JSON: ${err.message}`,
+      { stop: isTimeout(err) }
     );
   }
   // Some engines hide the real address behind a relative redirect ("http:///go/..."): without a
@@ -448,7 +492,7 @@ function mapResult(r) {
 }
 
 async function cmdSearch() {
-  const raw = process.argv.slice(3);
+  const raw = splitEquals(process.argv.slice(3));
   let groups;
   // The --query form always prints "searches": one shape whether one or several queries are given.
   let queryForm = false;
@@ -467,10 +511,12 @@ async function cmdSearch() {
     groups = [{ query: raw[0], flags: parseFlags(raw.slice(1)) }];
   }
 
+  checkValues(groups);
   await checkNames(groups);
 
   const delayMs = Number(process.env.SEARXNG_QUERY_DELAY ?? 3000);
   const results = [];
+  let failure = null;
   let othersWait = 0;
   for (let i = 0; i < groups.length; i++) {
     if (delayMs > 0) {
@@ -486,19 +532,33 @@ async function cmdSearch() {
         await new Promise((r) => setTimeout(r, wait));
       }
     }
-    results.push(await searchOne(groups[i].query, groups[i].flags));
+    try {
+      results.push(await searchOne(groups[i].query, groups[i].flags));
+    } catch (err) {
+      if (!(err instanceof SearchError)) throw err;
+      failure = err;
+      results.push({ query: groups[i].query, error: err.message, results: [] });
+    }
     if (delayMs > 0) await endTurn(SERVICE, delayMs);
+    if (failure?.stop) break;
   }
+  const failed = results.filter((r) => r.error);
+  if (failed.length === results.length && failure) fail(failure.message, failure.details);
   const notRun = groups.slice(results.length).map((g) => g.query);
 
   const build = (limit) => {
     const list = applyLimit(results, groups, limit);
     if (!queryForm) return { ok: true, ...list[0] };
     const out = { ok: true, searches: list };
+    const notes = [];
+    if (failed.length) notes.push(`${failed.length} query(ies) failed, see their "error": the results of the others are complete.`);
     if (notRun.length) {
       out.not_run = notRun;
-      out.warning = `${notRun.length} query(ies) not run (see not_run): other agents are searching on this computer and the wait was too long. Work with these results, then run only those queries in a new command.`;
+      notes.push(failure?.stop
+        ? `${notRun.length} query(ies) not run (see not_run), because SearXNG stopped answering. Run only those, and the failed ones, in a new command.`
+        : `${notRun.length} query(ies) not run (see not_run): other agents are searching on this computer and the wait was too long. Work with these results, then run only those queries in a new command.`);
     }
+    if (notes.length) out.warning = notes.join(" ");
     return out;
   };
   let limit = DEFAULT_LIMIT;

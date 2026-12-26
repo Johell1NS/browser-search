@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { splitEquals, unknownOption, wholeNumber } from './lib/args.mjs';
 import { eventSince, lockedByOthers, RUN_ID, serviceKey } from './lib/coordination.mjs';
 import { interstitialReason } from './lib/interstitial.mjs';
 import { snapshotToText } from './lib/snapshot-text.mjs';
@@ -149,7 +150,7 @@ function isSuspiciouslyShort(content) {
   return t.length < 3 || ['{}', '[]', 'null', 'undefined'].includes(t);
 }
 
-// Phrases of block/error pages. Only checked on short contents (< 500 chars).
+// Phrases of block/error pages. Only checked on the text of a short page (< 500 chars).
 const ERROR_PATTERNS = [
   'access denied', 'accesso negato',
   '403 forbidden', 'errore 403', 'error 403',
@@ -164,31 +165,55 @@ const ERROR_PATTERNS = [
 // Anti-bot interstitials (Cloudflare, DataDome, PerimeterX...): longer than plain error pages,
 // so they are checked up to 3000 chars.
 const CHALLENGE_PATTERNS = [
-  'performing security verification', 'verifies you are not a bot', 'verify you are not a bot',
-  'checking if the site connection is secure', 'just a moment...', 'enable javascript and cookies to continue',
-  'attention required! | cloudflare', 'please complete the security check',
-  'additional verification required', 'press & hold', 'are you a robot', 'captcha-delivery.com', 'ddos protection by',
+  'verifies you are not a bot', 'verify you are not a bot',
+  'checking if the site connection is secure', 'just a moment...', 'please complete the security check',
+  'additional verification required', 'press & hold', 'are you a robot', 'ddos protection by',
+];
+
+// Sentences that only the wall itself has.
+const WALL_PATTERNS = [
+  'performing security verification', 'enable javascript and cookies to continue', 'attention required! | cloudflare', 'captcha-delivery.com',
   // Reddit: bot wall and cookie wall shown instead of the content
   'but not for bots', 'let us know your cookie preferences', 'comunicaci le tue preferenze sui cookie',
 ];
 
+// A short article can quote those phrases (a page on CAPTCHAs, on an HTTP status). A wall talks of nothing else: without
+// the sentences on checks, blocks and connections nearly nothing is left of it.
+const WALL_WORDS = /\bbots?\b|captcha|robot|human|verif|secur|sicurezza|javascript|cookie|block|blocc|denied|negato|permission|permess|reference|ray id|challenge|access|connection|browser|request|richiest|enable|attiva|forbidden|incident|support|network|account|log in/i;
+const OWN_TEXT_MIN_CHARS = 300;
+
+function hasOwnText(text) {
+  const own = text.split(/(?<=[.!?…])\s+|\n+/).filter((s) => !WALL_WORDS.test(s)).join(' ');
+  return own.replace(/\s+/g, ' ').trim().length >= OWN_TEXT_MIN_CHARS;
+}
+
+// text: the text of the page, never the value of an expression, which can say anything ("429 Too Many Requests" is the
+// title of a page on that status).
 function isErrorPage(text) {
   if (!text || typeof text !== 'string') return false;
   const lower = text.trim().toLowerCase();
-  if (lower.length < 3000 && CHALLENGE_PATTERNS.some((p) => lower.includes(p))) return true;
-  if (lower.length >= 500) return false;
-  return ERROR_PATTERNS.some((p) => lower.includes(p));
+  if (lower.length >= 3000) return false;
+  if (WALL_PATTERNS.some((p) => lower.includes(p))) return true;
+  const said = CHALLENGE_PATTERNS.some((p) => lower.includes(p)) || (lower.length < 500 && ERROR_PATTERNS.some((p) => lower.includes(p)));
+  return said && !hasOwnText(text);
 }
 
 // Statuses of the anti-bot blocks. With one of these a short page is the challenge or the block page, in any
 // language and wording. A long one can be the real content: some sites send it with a wrong status, and the
 // status stays 403 when the challenge was passed after the page opened.
-const BLOCK_STATUS = new Set([403, 429, 503]);
+// 401 and 407 are the page that asks for a login; some anti-bot services use 401 too.
+const BLOCK_STATUS = new Set([401, 403, 407, 429, 503]);
 const BLOCK_PAGE_MAX_CHARS = 3000;
 
 function blockReason(httpStatus, pageChars) {
   if (!BLOCK_STATUS.has(httpStatus) || !(pageChars < BLOCK_PAGE_MAX_CHARS)) return null;
-  return `HTTP ${httpStatus} with a short page (${pageChars} chars): an anti-bot challenge or a block page, not the content`;
+  const what = httpStatus === 401 || httpStatus === 407 ? 'the site asks for a login, or blocks bots' : 'an anti-bot challenge or a block page';
+  return `HTTP ${httpStatus} with a short page (${pageChars} chars): ${what}, not the content`;
+}
+
+// text: the whole text of a page shorter than 3000 characters, when it is known.
+function wallReason(text) {
+  return isErrorPage(text) ? `error or challenge page detected (${text.trim().length} chars)` : null;
 }
 
 // Opening words of cookie/consent banners, for the banners that were not recognized in the page. A short
@@ -210,27 +235,42 @@ function isPoorContent(text, minChars, url) {
   return null;
 }
 
-function toInt(args, flag, def) {
-  const i = args.indexOf(flag);
-  if (i >= 0 && i + 1 < args.length) {
-    const v = parseInt(args[i + 1], 10);
-    if (Number.isFinite(v) && v >= 0) return v;
-  }
-  return def;
+// An error of the command: nothing is read, and the error says what to correct.
+function argError(error) {
+  process.stdout.write(JSON.stringify({ version: VERSION, ok: false, error: `No page was read: ${error}. Correct it and run the command again.` }) + '\n');
+  process.exit(1);
+}
+
+function toInt(args, flag, def, unit) {
+  if (!args.includes(flag)) return def;
+  const { value, error } = wholeNumber(flag, args[args.indexOf(flag) + 1], unit);
+  if (error) argError(error);
+  return value;
+}
+
+// An address written without its scheme ("example.com/page"). Anything else that is not one is reported, not skipped.
+function withScheme(arg) {
+  return /^(?:[\p{L}\p{N}_](?:[\p{L}\p{N}_-]*[\p{L}\p{N}])?\.)+\p{L}{2,}(?::\d+)?(?:[/?#]|$)/u.test(arg) ? `https://${arg}` : arg;
 }
 
 const VALUE_FLAGS = new Set(['--expr', '--min-chars', '--max-chars', '--concurrency', '--wait', '--timeout']);
+const SWITCHES = ['--no-escalate', '--fallback', '--verbose', '--help'];
 
 function parseArgs() {
-  const all = process.argv.slice(2);
+  const all = splitEquals(process.argv.slice(2));
   if (all.includes('--help') || all.length === 0) help();
 
   const exprIdx = all.indexOf('--expr');
   const urls = [];
   for (let i = 0; i < all.length; i++) {
     if (VALUE_FLAGS.has(all[i])) { i++; continue; }
-    if (/^https?:/i.test(all[i])) urls.push(all[i]);
+    if (SWITCHES.includes(all[i])) continue;
+    if (/^--?[a-z]/i.test(all[i])) argError(unknownOption(all[i], [...VALUE_FLAGS, ...SWITCHES]));
+    urls.push(withScheme(all[i]));
   }
+  if (exprIdx >= 0 && !all[exprIdx + 1]?.trim()) argError('--expr needs an expression');
+  const timeout = toInt(all, '--timeout', 60000, 'milliseconds');
+  if (timeout < 1000) argError(`--timeout is in milliseconds: ${timeout} seconds are ${timeout * 1000}`);
   if (!urls.length) { process.stderr.write('[smart-extract] at least one http(s) URL is required\n'); help(); }
 
   return {
@@ -241,10 +281,36 @@ function parseArgs() {
     minChars: toInt(all, '--min-chars', 300),
     maxChars: toInt(all, '--max-chars', 0),
     concurrency: Math.max(1, toInt(all, '--concurrency', 1)),
-    wait: toInt(all, '--wait', 2000),
-    timeout: Math.max(10000, toInt(all, '--timeout', 60000)),
+    wait: toInt(all, '--wait', 2000, 'milliseconds'),
+    timeout: Math.max(10000, timeout),
     verbose: all.includes('--verbose'),
   };
+}
+
+// ── Images, videos, sounds ───────────────────────────────────────────────────
+
+function mediaReason(type) {
+  const kind = type.split('/')[0];
+  return kind === 'image'
+    ? `image file (${type}): there is no text to read; to look at it save it with camofox.mjs screenshot`
+    : `${kind} file (${type}): there is no text to read`;
+}
+
+// A browser waits for a video until the timeout. The extension alone proves nothing (many sites have pages that end in
+// .jpg): the type is asked to the server, and without a clear answer the URL is read as usual.
+const MEDIA_URL = /\.(png|jpe?g|gif|webp|avif|bmp|ico|tiff?|mp4|m4v|webm|mov|mkv|avi|mp3|m4a|wav|ogg|oga|ogv|flac|aac)$/i;
+
+async function mediaType(url) {
+  try {
+    if (!MEDIA_URL.test(new URL(url).pathname)) return null;
+    const res = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(5000) });
+    const type = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    return res.ok && /^(image|video|audio)\/(?!svg)/.test(type) ? type : null;
+  } catch { return null; }
+}
+
+function mediaResult(url, type, fields = {}) {
+  return { url, ok: false, content: null, chars: 0, steps: [], ...fields, reason: mediaReason(type), final: true };
 }
 
 // ── Camofox ──────────────────────────────────────────────────────────────────
@@ -257,6 +323,12 @@ const CAMOFOX_SERVICE = serviceKey('camofox', process.env.CAMOFOX_URL || 'http:/
 function lostToRepair(r, since) {
   return !r.ok && r.blocked && !(r.httpStatus >= 400)
     && (eventSince(`${CAMOFOX_SERVICE}-repair-start`, since, { othersOnly: true }) || lockedByOthers(`${CAMOFOX_SERVICE}-repair`));
+}
+
+// Camofox closed the tab while the page was being read: after 3 pages in a row that do not open (files to download, dead
+// sites), also of other processes, it closes the whole session. This too says nothing about the page.
+function lostTab(r) {
+  return !r.ok && r.steps.some((s) => /\/tabs\/[\w-]+\/\S+ → (404|410|503) /.test(s.reason || ''));
 }
 
 function httpStatusOf(data) {
@@ -328,9 +400,17 @@ function finish(url, steps, start, ctx, fields) {
   const r = { url, ...fields, steps, elapsedMs: Date.now() - start };
   if (ctx.httpStatus !== null) {
     r.httpStatus = ctx.httpStatus;
-    if (ctx.httpStatus >= 400) r.warning = httpWarning(ctx.httpStatus);
+    if (ctx.httpStatus >= 400) addWarning(r, httpWarning(ctx.httpStatus));
   }
   return r;
+}
+
+function addWarning(r, text) {
+  r.warning = r.warning ? `${r.warning}; ${text}` : text;
+}
+
+function onlyMenuWarning(chars) {
+  return `apart from menus, header and footer the page shows only ${chars} characters: its content may not have loaded (read it with --expr or camofox.mjs tab), or the page has nothing else`;
 }
 
 async function camofoxExpr(url, opts, ctx, steps, start) {
@@ -352,7 +432,6 @@ async function camofoxExpr(url, opts, ctx, steps, start) {
     steps.push({ tool, ok: !res.failed && !isEmptyResult(v), reason: res.reason, elapsedMs: res.elapsedMs });
     if (res.failed || isEmptyResult(v)) return null;
     const str = smartStringify(v);
-    if (isErrorPage(str)) { steps[steps.length - 1].ok = false; steps[steps.length - 1].reason = 'error page detected via --expr'; return null; }
     if (isSuspiciouslyShort(str)) steps[steps.length - 1].warning = `suspiciously short result ('${str}'): the selector may be wrong`;
     return str;
   };
@@ -381,9 +460,13 @@ async function camofoxExpr(url, opts, ctx, steps, start) {
       ...(reason ? { reason } : isEmptyList(v) ? { warning: `the expression returned an empty list (0 elements); ${PDF_EXPR_HINT}` } : {}),
     });
   }
+  if (s1.data?.media) {
+    steps.push({ tool: 'camofox-evaluate', ok: false, reason: mediaReason(s1.data.media), elapsedMs: s1.elapsedMs });
+    return mediaResult(url, s1.data.media, { source: 'camofox', steps, elapsedMs: Date.now() - start });
+  }
   // Only CloakBrowser can read the source of XML with a syntax error.
   if (s1.data?.xmlError) return blockedPage('camofox-evaluate', s1, s1.data.xmlError);
-  const block1 = interstitialReason(s1.data?.interstitial) || blockReason(v1, s1.data?.pageChars);
+  const block1 = interstitialReason(s1.data?.interstitial) || blockReason(v1, s1.data?.pageChars) || wallReason(s1.data?.shortPage);
   if (block1) return blockedPage('camofox-evaluate', s1, block1);
   let str = tryResult('camofox-evaluate', s1);
   if (str !== null) return finish(url, steps, start, ctx, { ok: true, content: str, chars: str.length, source: 'camofox-evaluate' });
@@ -394,7 +477,6 @@ async function camofoxExpr(url, opts, ctx, steps, start) {
   }
 
   // Second try in a tab left open for a moment, for pages that render late.
-  let challenged = false;
   let block2 = null;
   const open = await run(CAMOFOX, ['tab', 'open', url, '--wait'], { timeout: t, env: CHILD_ENV });
   const v2 = httpStatusOf(open.data); if (v2 !== null) ctx.httpStatus = v2;
@@ -406,12 +488,9 @@ async function camofoxExpr(url, opts, ctx, steps, start) {
   if (open.data?.tabId) {
     const s2 = await run(CAMOFOX, ['tab', 'evaluate', open.data.tabId, opts.expr], { timeout: 15000, env: CHILD_ENV });
     s2.elapsedMs += open.elapsedMs;
-    // An empty list is accepted only if the page is not a block or challenge page served with HTTP 200.
-    if (BLOCK_STATUS.has(ctx.httpStatus) || (!s2.failed && isEmptyList(s2.data?.result))) {
-      const page = await run(CAMOFOX, ['tab', 'evaluate', open.data.tabId, "document.body ? document.body.innerText.trim().slice(0, 3000) : ''"], { timeout: 5000, env: CHILD_ENV });
-      challenged = isErrorPage(page.data?.result);
-      if (typeof page.data?.result === 'string') block2 = blockReason(ctx.httpStatus, page.data.result.length);
-    }
+    // The result counts only if the page is not a block or challenge page, also when it is served with HTTP 200.
+    const page = await run(CAMOFOX, ['tab', 'evaluate', open.data.tabId, "document.body ? document.body.innerText.trim().slice(0, 3000) : ''"], { timeout: 5000, env: CHILD_ENV });
+    if (typeof page.data?.result === 'string') block2 = blockReason(ctx.httpStatus, page.data.result.length) || wallReason(page.data.result);
     await run(CAMOFOX, ['tab', 'close', open.data.tabId], { timeout: 5000, env: CHILD_ENV });
     if (block2) return blockedPage('camofox-tab', s2, block2);
     str = tryResult('camofox-tab', s2);
@@ -420,7 +499,7 @@ async function camofoxExpr(url, opts, ctx, steps, start) {
     steps.push({ tool: 'camofox-tab', ok: false, reason: open.reason || 'tab open failed', elapsedMs: open.elapsedMs });
   }
   const last = smartStringify(s1.data?.result ?? null);
-  const loaded = ctx.httpStatus !== null && ctx.httpStatus < 400 && !challenged;
+  const loaded = ctx.httpStatus !== null && ctx.httpStatus < 400;
   if (loaded && emptyList !== null) {
     const step = steps.findLast((s) => s.reason === 'empty list (0 elements)');
     step.ok = true;
@@ -428,8 +507,8 @@ async function camofoxExpr(url, opts, ctx, steps, start) {
   }
   return finish(url, steps, start, ctx, {
     ok: false, content: last, chars: last?.length || 0, source: 'camofox',
-    reason: challenged ? 'error or challenge page detected' : loaded ? (exprError ? `expression failed on a loaded page: ${exprError}` : 'expression returned nothing on a loaded page: check the selector') : 'Camofox could not evaluate the expression',
-    blocked: !loaded || isErrorPage(last),
+    reason: loaded ? (exprError ? `expression failed on a loaded page: ${exprError}` : 'expression returned nothing on a loaded page: check the selector') : 'Camofox could not evaluate the expression',
+    blocked: !loaded,
   });
 }
 
@@ -441,6 +520,10 @@ async function camofoxRead(url, opts, ctx, steps, start) {
   const item = s1.data?.results?.[0] || null;
   const loadFailed = !item || !!item.error;
   steps.push({ tool: 'camofox-readability', ok: !s1.failed && !loadFailed, reason: s1.reason || item?.error || null, elapsedMs: s1.elapsedMs });
+  if (item?.media) {
+    Object.assign(steps[steps.length - 1], { ok: false, reason: mediaReason(item.media) });
+    return mediaResult(url, item.media, { source: 'camofox', steps, elapsedMs: Date.now() - start });
+  }
 
   const candidates = [];
   // PDF: the whole text read from the viewer, page by page (the other sources only see the first pages).
@@ -477,12 +560,13 @@ async function camofoxRead(url, opts, ctx, steps, start) {
   const pageChars = item?.pageChars || rendered?.length || candidates[0]?.content.length || 0;
   const block = interstitialReason(item?.interstitial) || blockReason(ctx.httpStatus, pageChars);
   for (const c of candidates) {
-    // XML is read whole: a short one is just a short file.
-    const min = c.source === 'camofox-xml' && !(ctx.httpStatus >= 400) ? 1 : opts.minChars;
+    // XML and text files (JSON, CSV...) are read whole: a short one is just a short file.
+    const min = (item.textFile || c.source === 'camofox-xml') && !(ctx.httpStatus >= 400) ? 1 : opts.minChars;
     const poor = (c.pdf ? null : block) || isPoorContent(c.content, min, url);
     if (!poor) {
       const r = finish(url, steps, start, ctx, { ok: true, content: c.content, chars: c.content.length, title, ...meta, source: c.source });
       if (c.pdf) r.pdf = c.pdf;
+      if (item.onlyMenu !== undefined) addWarning(r, onlyMenuWarning(item.onlyMenu));
       return r;
     }
     reason = poor;
@@ -509,12 +593,13 @@ async function processCamofox(url, opts) {
   const read = () => (opts.expr ? camofoxExpr(url, opts, ctx, steps, start) : camofoxRead(url, opts, ctx, steps, start));
   let r = await read();
   let lost = 0;
-  if (lostToRepair(r, start)) {
-    log(`${url}: Camofox was being repaired by another process, reading the page again`);
+  const repaired = lostToRepair(r, start);
+  if (repaired || lostTab(r)) {
+    log(`${url}: ${repaired ? 'Camofox was being repaired by another process' : 'Camofox closed the tab'}, reading the page again`);
     // "prepare" waits for the end of the repair and checks that tabs open.
     const prep = await run(CAMOFOX, ['prepare'], { timeout: 100000, env: { ...CHILD_ENV } });
     if (!prep.failed) {
-      for (const s of steps) if (!s.ok) s.reason = `Camofox repaired by another process meanwhile (${s.reason})`;
+      for (const s of steps) if (!s.ok) s.reason = `${repaired ? 'Camofox repaired by another process meanwhile' : 'tab closed by Camofox meanwhile, page read again'} (${s.reason})`;
       lost = steps.length;
       ctx.httpStatus = null;
       r = await read();
@@ -566,6 +651,8 @@ async function processCloak(urls, opts) {
   args.push('--max-chars', String(Number.MAX_SAFE_INTEGER));
   if (opts.expr) args.push('--expr', opts.expr);
   if (opts.verbose) args.push('--verbose');
+  // Only for scripts/__tests__: its pages are on this computer.
+  if (process.env.BROWSER_SEARCH_TEST_UNSAFE === '1') args.push('--unsafe', '--no-rate-limit');
   const rounds = Math.ceil(urls.length / conc);
   log(`CloakBrowser: ${urls.length} URL(s)`);
   const res = await run(CLOAK, args, { timeout: rounds * (nav + 40000) + 20000 });
@@ -588,15 +675,18 @@ async function processCloak(urls, opts) {
       step.reason = it?.error || globalReason;
       return { url, ok: false, content: null, chars: 0, reason: step.reason, source: 'cloak', steps: [step] };
     }
+    if (it.media) {
+      step.reason = mediaReason(it.media);
+      return mediaResult(url, it.media, { source: 'cloak', steps: [step], ...(typeof it.httpStatus === 'number' ? { httpStatus: it.httpStatus } : {}) });
+    }
     const block = interstitialReason(it.interstitial)
-      || (it.challengeResolved || it.download ? null : blockReason(it.httpStatus, it.pageChars));
+      || (it.challengeResolved || it.download ? null : blockReason(it.httpStatus, it.pageChars)) || wallReason(it.shortPage);
     let poor = block || (opts.expr
       ? (it.exprError ? `expression failed: ${it.exprError}`
         : it.exprEmpty ? 'expression returned nothing: check the selector, or the element is not on the page (login, age gate, consent wall)'
-        : isErrorPage(it.content) ? 'error or challenge page detected via --expr'
         : isEmptyList(it.content) && (it.httpStatus >= 400 || (it.challenge && !it.challengeResolved)) ? 'empty list on an error or challenge page' : null)
-      // A downloaded text file and XML are read whole: a short one is just a short file.
-      : isPoorContent(it.content, it.download || (it.xml && !(it.httpStatus >= 400)) ? 1 : opts.minChars, url));
+      // Text files and XML are read whole: a short one is just a short file.
+      : isPoorContent(it.content, it.download || ((it.xml || it.textFile) && !(it.httpStatus >= 400)) ? 1 : opts.minChars, url));
     // With --expr any result would come from Chromium's viewer, not from the document.
     if (it.pdf && (poor || opts.expr)) {
       poor = 'PDF: CloakBrowser (Chromium) cannot read the text of a PDF; read it without --fallback, Camofox reads the whole document';
@@ -611,8 +701,11 @@ async function processCloak(urls, opts) {
     // Only an unresolved challenge is reported: a passed one is no news.
     if (it.challenge && !it.challengeResolved) r.challenge = { ...it.challenge, resolved: false };
     if (poor) r.reason = poor;
-    else if (opts.expr && isEmptyList(it.content)) r.warning = EMPTY_LIST_WARNING;
-    else if (it.httpStatus >= 400 && !it.challengeResolved) r.warning = httpWarning(it.httpStatus);
+    else {
+      if (opts.expr && isEmptyList(it.content)) addWarning(r, EMPTY_LIST_WARNING);
+      if (it.httpStatus >= 400 && !it.challengeResolved) addWarning(r, httpWarning(it.httpStatus));
+      if (!opts.expr && it.onlyMenu !== undefined) addWarning(r, onlyMenuWarning(it.onlyMenu));
+    }
     return r;
   });
 }
@@ -643,7 +736,8 @@ function cut(r, maxChars) {
 
 function output(obj) {
   const res = (obj.results || []).map((r) => {
-    const { blocked, ...rest } = r;
+    const { blocked, final, ...rest } = r;
+    if (rest.ok && rest.content?.includes('ref: <Node>')) addWarning(rest, 'the expression returned page elements ("ref: <Node>"): return their text instead (e.g. el.innerText)');
     return rest;
   });
   process.stdout.write(JSON.stringify({ version: VERSION, ...obj, ...(warnings.length ? { warnings } : {}), results: res, elapsedMs: Date.now() - overallStart }) + '\n');
@@ -674,10 +768,14 @@ async function main() {
   const invalid = new Set(opts.urls.filter((u) => !/^https?:\/\/[^/?#\s]/i.test(u)));
   if (invalid.size) {
     opts.urls.forEach((u, i) => {
-      if (invalid.has(u)) results[i] = { url: u, ok: false, content: null, chars: 0, reason: 'invalid URL (no host)', steps: [] };
+      if (invalid.has(u)) results[i] = { url: u, ok: false, content: null, chars: 0, reason: 'invalid URL: it must be http:// or https:// followed by a host', steps: [] };
     });
   }
-  const todo = opts.urls.map((u, i) => ({ u, i })).filter(({ u }) => !invalid.has(u));
+  await Promise.all(opts.urls.map(async (u, i) => {
+    const type = results[i] ? null : await mediaType(u);
+    if (type) results[i] = mediaResult(u, type);
+  }));
+  const todo = opts.urls.map((u, i) => ({ u, i })).filter(({ i }) => !results[i]);
 
   if (opts.fallback) {
     if (todo.length) {
@@ -707,7 +805,7 @@ async function main() {
   });
 
   const toEscalate = opts.escalate
-    ? todo.map(({ i }) => ({ r: results[i], i })).filter(({ r }) => !r.ok && (!opts.expr || r.blocked))
+    ? todo.map(({ i }) => ({ r: results[i], i })).filter(({ r }) => !r.ok && !r.final && (!opts.expr || r.blocked))
     : [];
 
   if (toEscalate.length) {

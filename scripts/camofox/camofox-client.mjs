@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { markSeen, serviceKey } from "../lib/coordination.mjs";
-import { CLEAN_CLONE_EXPR, PAGE_TEXT_EXPR, FULLER_TEXT_FN, ARTICLE_TEXT_FN } from "./page-clone.mjs";
+import { ADD_PANELS_FN, ARTICLE_TEXT_FN, CLEAN_CLONE_EXPR, EMBEDDED_TEXT_EXPR, FULLER_TEXT_FN, MAIN_MIN_CHARS, MAIN_TEXT_EXPR, PAGE_KIND_EXPR, PAGE_TEXT_EXPR } from "./page-clone.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -262,14 +262,49 @@ async function readability(tabId) {
     `var article = a?.content ? ${ARTICLE_TEXT_FN}(a.content) : null;` +
     `var pageChars = ${PAGE_TEXT_EXPR}.text` + ".replace(/\\s+/g, ' ').trim().length;" +
     `var fuller = ${FULLER_TEXT_FN}(a?.textContent);` +
+    `var addPanels = ${ADD_PANELS_FN};` +
+    'if (fuller) fuller.text = addPanels(fuller.text); else if (article?.text) article.text = addPanels(article.text);' +
     'JSON.stringify({pageChars: pageChars, fuller: fuller, title: a?.title || null, text: article?.text || null, own: article?.own || 0, excerpt: a?.excerpt || null, length: a?.length || 0, publishedTime: a?.publishedTime || null, byline: a?.byline || null})';
   return evaluate(tabId, expression);
 }
 
-// Rendered text of the page without the consent banner: { text, banner }.
-async function pageText(tabId) {
-  const res = await evaluate(tabId, `JSON.stringify(${PAGE_TEXT_EXPR})`);
+// Rendered text of the page without the consent banner: { text, banner }. With panels, the text has the closed tabs too.
+async function pageText(tabId, { panels = false } = {}) {
+  const res = await evaluate(tabId, panels
+    ? `JSON.stringify(((r) => { r.text = ${ADD_PANELS_FN}(r.text); return r; })(${PAGE_TEXT_EXPR}))`
+    : `JSON.stringify(${PAGE_TEXT_EXPR})`);
   return res?.result ? JSON.parse(res.result) : { text: null, banner: '' };
+}
+
+// { media } for an image, a video or a sound, { text: true } for a text file, null for a page.
+async function pageKind(tabId) {
+  return (await evaluate(tabId, PAGE_KIND_EXPR).catch(() => null))?.result || null;
+}
+
+// Text of the web components and of the frames of the same site.
+async function embeddedText(tabId) {
+  return (await evaluate(tabId, EMBEDDED_TEXT_EXPR).catch(() => null))?.result || "";
+}
+
+// Waits up to maxMs for the content of a page that for now shows only its menus or nearly nothing, when scripts can
+// still bring it. Returns the characters shown apart from the menus, or null when they could not be read.
+async function waitForMain(tabId, maxMs) {
+  const deadline = Date.now() + maxMs;
+  let waited = false;
+  let chars = null;
+  for (;;) {
+    const main = (await evaluate(tabId, MAIN_TEXT_EXPR).catch(() => undefined))?.result;
+    if (main === null) return null;
+    if (main) {
+      chars = main.chars;
+      if (chars >= MAIN_MIN_CHARS || !main.grows) break;
+    }
+    if (Date.now() + 400 >= deadline) return chars;
+    waited = true;
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  if (waited) await waitForSettle(tabId, 1500);
+  return chars;
 }
 
 export {
@@ -303,6 +338,9 @@ export {
   getTabs,
   readability,
   pageText,
+  pageKind,
+  embeddedText,
+  waitForMain,
   getReadabilityJs,
   waitForSettle,
 };

@@ -1,0 +1,139 @@
+// Pages of the matrix test: one for every kind of page that has been read badly at least once, and the similar ones.
+// Each page says what every mode must give. When a defect is fixed, its page is added here: the matrix then checks it
+// in every mode and with both browsers, not only where it was found.
+//
+//   has / hasNot   words that the content must (not) have
+//   want           'text' (default): ok true and all the words; 'fail': ok false; 'warn': 'text' with a warning
+//   reason         pattern of the reason, for 'fail'
+//   camofox, cloak, camofoxExpr, cloakExpr   what changes in that mode (null: the page is not tried in it)
+//   expr           expression to use instead of document.body.innerText (false: page not tried with --expr)
+
+const S = 'Regular maintenance of the tank needs care and patience, with frequent checks of the level and of the temperature. ';
+const p = (word, n = 3) => `<p>${word} ${S.repeat(n)}</p>`;
+const HTML = 'text/html; charset=utf-8';
+const page = (body, head = '') => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Test page</title>${head}</head><body>${body}</body></html>`;
+const article = (h1 = 'Title') => `<h1>${h1}</h1>${p('ALPHA')}${p('BRAVO')}${p('CHARLIE')}`;
+const ABC = ['ALPHA', 'BRAVO', 'CHARLIE'];
+const menu = (n) => `<nav><ul>${Array.from({ length: n }, (_, i) => `<li><a href="/s${i}">Menu entry number ${i}</a></li>`).join('')}</ul></nav>`;
+const late = (html, ms) => `<script>setTimeout(() => { document.getElementById('root').innerHTML = ${JSON.stringify(html)}; }, ${ms})</script>`;
+const DOWNLOAD = { want: 'fail', reason: /^file download: / };
+
+// A PDF with one line of text per page.
+function pdf(lines) {
+  const kids = lines.map((_, i) => `${4 + i * 2} 0 R`).join(' ');
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    `<< /Type /Pages /Kids [${kids}] /Count ${lines.length} >>`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    ...lines.flatMap((text, i) => {
+      const stream = `BT /F1 9 Tf 20 700 Td (${text}) Tj ET`;
+      return [
+        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + i * 2} 0 R >>`,
+        `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+      ];
+    }),
+  ];
+  let out = '%PDF-1.4\n';
+  const at = objects.map((o, i) => { const pos = out.length; out += `${i + 1} 0 obj\n${o}\nendobj\n`; return pos; });
+  const xref = out.length;
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${at.map((n) => `${String(n).padStart(10, '0')} 00000 n \n`).join('')}`;
+  return Buffer.from(`${out}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`, 'latin1');
+}
+const PDF = pdf(['ALPHA', 'BRAVO', 'CHARLIE'].map((w) => `${w} ${S.trim()}`));
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+
+const rss = `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0"><channel><title>News</title>${ABC.map((w) => `<item><title>${w}</title><link>https://example.com/${w}</link></item>`).join('\n')}</channel></rss>`;
+const XML_EXPR = "[...document.querySelectorAll('item')].map((i) => i.querySelector('title').textContent)";
+
+export const PAGES = {
+  // ── Articles: nothing lost, nothing added ──
+  article: { body: page(`${menu(12)}<main><article>${article()}</article></main>`), has: ABC },
+  layout_spaces: { body: page(`<main>\n${' '.repeat(400)}\n${article().replaceAll('<p>', `\n\n\n${' '.repeat(300)}<p>`)}</main>`), has: ABC, hasNot: ['   '], expr: false },
+  equal_sections: { body: page(`${menu(12)}<div class="doc">${ABC.map((w) => `<div class="sect1"><h2>Section ${w}</h2><div class="sectionbody">${p(w, 4)}<pre>command ${w}</pre></div></div>`).join('')}</div>`), has: ABC.flatMap((w) => [w, `command ${w}`]), expr: false },
+  hidden_cards: { body: page(`<div style="display:none">${Array.from({ length: 40 }, (_, i) => `<div><div>Drama - film ${i}</div><div>HIDDENCARD</div></div>`).join('')}</div><main><article>${article()}</article></main>`), has: ABC, hasNot: ['HIDDENCARD'], expr: false },
+  hidden_dialog: { body: page(`<main><article>${article()}</article></main><div role="dialog" class="modal panel" style="display:none">${p('HIDDENDIALOG')}</div>`), has: ABC, hasNot: ['HIDDENDIALOG'], expr: false },
+  hidden_menus: { body: page(`<main><article>${article()}</article><div class="panel mega" hidden>${menu(20).replaceAll('nav>', 'div>')}</div><div class="collapse" id="navbar-side" hidden>${p('HIDDENBAR')}</div><aside><div class="tab" hidden>${p('HIDDENSIDE')}</div></aside></main>`), has: ABC, hasNot: ['Menu entry', 'HIDDENBAR', 'HIDDENSIDE'], expr: false },
+  table: { body: page(`<h1>Prices</h1><table>${Array.from({ length: 60 }, (_, i) => `<tr><td>${{ 0: 'ALPHA', 30: 'BRAVO', 59: 'CHARLIE' }[i] || `row ${i}`}</td><td>${i * 7}</td><td>value ${i}</td></tr>`).join('')}</table>`), has: ABC, expr: false },
+  closed_details: { body: page(`<main><h1>FAQ</h1>${ABC.map((w) => `<details><summary>Question ${w}?</summary>${p(`answer-${w}`)}</details>`).join('')}${p('End', 6)}</main>`), has: ABC.map((w) => `answer-${w}`), expr: false },
+  hidden_tabs: { body: page(`<main><h1>Product</h1><div class="tab-pane active">${p('ALPHA', 5)}</div><div class="tab-pane" style="display:none"><h2>Specifications</h2>${p('BRAVO', 5)}</div><div role="tabpanel" hidden><h2>Warranty</h2>${p('CHARLIE', 5)}</div></main>`), has: ABC, expr: false },
+  forum: { body: page(`<h1>Thread</h1>${['ALPHA', 'x', 'BRAVO', 'y', 'CHARLIE'].map((w, i) => `<div class="post comment"><b>user${i}</b>${p(w, 2)}</div>`).join('')}`), has: ABC, expr: false },
+  shadow: { body: page(`<x-a></x-a><script>customElements.define('x-a', class extends HTMLElement { connectedCallback() { this.attachShadow({ mode: 'open' }).innerHTML = ${JSON.stringify(`${article()}<div style="display:none">OFFLINE</div>`)}; } })</script>`), has: ABC, hasNot: ['OFFLINE'], expr: false },
+  latin1: { type: 'text/html; charset=iso-8859-1', body: Buffer.from(`<html><body><h1>T</h1>${p('ALPHA perch\u00e9')}${p('BRAVO')}${p('CHARLIE')}</body></html>`, 'latin1'), has: [...ABC, 'perch\u00e9'] },
+  long: { body: page(`<main><article><h1>Long</h1>${p('ALPHA')}${p('x', 1).repeat(1800)}${p('CHARLIE')}</article></main>`), has: ['ALPHA', 'CHARLIE'], expr: false },
+  dialog_alert: { body: page(`<script>alert('hi')</script><article>${article()}</article>`), has: ABC },
+
+  // ── Consent banners ──
+  banner_known: { body: page(`<main><article>${article()}</article></main><div id="onetrust-consent-sdk" style="position:fixed;bottom:0"><p>We value your privacy. ${'BANNER cookies partners consent. '.repeat(40)}</p><button>Accept</button></div>`), has: ABC, hasNot: ['BANNER'], expr: false },
+  banner_unknown: { body: page(`<main><article>${article()}</article></main><div class="my-cookie-box" style="position:fixed;bottom:0"><p>This site uses cookies. ${'BANNER cookies partners consent. '.repeat(40)}</p><button>Accept</button></div>`), has: ABC, hasNot: ['BANNER'], expr: false },
+
+  // ── Content that comes late or from another document ──
+  late_3s: { body: page(`<div id="root">Loading…</div>${late(article(), 3000)}`), has: ABC, expr: false },
+  late_6s_menu: { body: page(`<header>${menu(25)}</header><div id="root">Loading…</div>${late(article(), 6000)}`), has: ABC, expr: false },
+  iframe_same: { body: page('<h1>Box</h1><iframe src="/article" width="900" height="900"></iframe>'), has: ABC, expr: false },
+  iframe_other: { body: page('<h1>Box</h1><iframe src="{OTHER}/article" width="900" height="900"></iframe>'), has: ABC, expr: false },
+  iframe_small: { body: page(`<main><article>${article()}</article></main><iframe src="/ad" width="300" height="250"></iframe>`), has: ABC, hasNot: ['ADVERT'], expr: false },
+  iframe_consent: { body: page('<h1>Box</h1><iframe src="/consent" width="900" height="900"></iframe>'), want: 'fail', expr: false },
+  iframe_privacy: { body: page('<h1>Box</h1><iframe src="/policy" width="900" height="900"></iframe>'), has: ABC, expr: false },
+  frameset: { body: '<html><head><title>F</title></head><frameset cols="20%,80%"><frame src="/short_html"><frame src="/article"></frameset></html>', has: ABC, expr: false },
+  redirect: { status: 302, headers: { location: '/article' }, body: '', has: ABC },
+  meta_refresh: { body: page('<p>Redirecting…</p>', '<meta http-equiv="refresh" content="1;url=/article">'), has: ABC, expr: false },
+
+  // ── Text files: short ones are just short ──
+  json_short: { type: 'application/json', body: '{"price":12,"name":"ALPHA"}', has: ['ALPHA'], jsonExpr: true, expr: 'JSON.parse(document.body.innerText).name' },
+  json_empty: { type: 'application/json', body: '[]', has: ['[]'], expr: false },
+  json_as_html: { body: '{"price":12,"name":"ALPHA"}', has: ['ALPHA'], expr: 'JSON.parse(document.body.innerText).name' },
+  json_api: { type: 'application/vnd.api+json', body: '{"data":["ALPHA"]}', has: ['ALPHA'], expr: 'JSON.parse(document.body.innerText).data', camofox: DOWNLOAD, camofoxExpr: DOWNLOAD },
+  text_short: { type: 'text/plain', body: 'ALPHA 1.2.3\n', has: ['ALPHA'] },
+  text_404: { type: 'text/plain', status: 404, body: '404: Not Found', want: 'fail', expr: false },
+  markdown: { type: 'text/markdown; charset=utf-8', body: `# T\n\n${ABC.map((w) => `${w} ${S}`).join('\n\n')}`, has: ABC, expr: false },
+  csv: { type: 'text/csv', body: 'a,b\nALPHA,1\nBRAVO,2\n', has: ['ALPHA', 'BRAVO'], expr: false, camofox: DOWNLOAD },
+  octet: { type: 'application/octet-stream', body: 'ALPHA list\nBRAVO list\n', has: ['ALPHA', 'BRAVO'], camofox: DOWNLOAD, camofoxExpr: DOWNLOAD },
+  zip: { type: 'application/zip', body: Buffer.from([0x50, 0x4b, 3, 4, 0, 0, 0, 1, 2, 255]), want: 'fail', reason: /^file download: /, expr: false },
+
+  // ── PDF and XML ──
+  pdf: { type: 'application/pdf', body: PDF, has: ABC, expr: "document.body.innerText.split('\\n').filter((l) => /ALPHA|BRAVO|CHARLIE/.test(l))", cloak: { want: 'fail', reason: /PDF/ }, cloakExpr: { want: 'fail', reason: /PDF/ } },
+  feed_xml: { type: 'text/xml', body: rss, has: ABC, expr: XML_EXPR },
+  feed_rss: { type: 'application/rss+xml', body: rss, has: ABC, expr: XML_EXPR, camofox: DOWNLOAD, camofoxExpr: DOWNLOAD },
+  xml_broken: { type: 'text/xml', body: rss.replace('</channel>', '</wrong>'), has: ABC, camofox: { want: 'fail', reason: /XML/ }, camofoxExpr: { want: 'fail', reason: /XML/ } },
+
+  // ── Images and videos: no text, said at once ──
+  picture: { type: 'image/png', body: PNG, want: 'fail', reason: /image/, maxMs: 6000 },
+  'photo.png': { type: 'image/png', body: PNG, want: 'fail', reason: /image/, maxMs: 3000 },
+  'video.mp4': { type: 'video/mp4', body: Buffer.alloc(2000), want: 'fail', reason: /video/, maxMs: 3000 },
+  'page.png': { body: page(`<main><article>${article()}</article></main>`), has: ABC, expr: false },
+
+  // ── Block pages and pages that only talk about them ──
+  block_403: { status: 403, body: page(`<h1>Nur für Menschen</h1><p>${'Bitte warten Sie einen Moment und versuchen Sie es erneut. '.repeat(10)}</p>`), want: 'fail', reason: /HTTP 403/, expr: "document.querySelector('h1')" },
+  block_429: { status: 429, body: page('<h1>429 Too Many Requests</h1>'), want: 'fail', reason: /HTTP 429/, expr: "document.querySelector('h1')" },
+  block_200: { body: page('<h1>example.com</h1><p>Performing security verification. This website uses a security service to protect against malicious bots. This page is displayed while the website verifies you are not a bot.</p><p>Ray ID: 8f2a</p><p>Performance and security by Cloudflare</p>'), want: 'fail', reason: /challenge/, expr: "document.querySelector('h1')" },
+  block_200_js: { body: page('<p>Please enable JavaScript to view the page content. Your support ID is: 1234567890.</p>'), want: 'fail', expr: "document.querySelector('p')" },
+  block_200_reddit: { body: page("<h1>Whoa there, pardner!</h1><p>Our site is for people, but not for bots. You've been blocked by network security. To continue, log in to your account or use your developer token.</p>"), want: 'fail', reason: /challenge/, expr: "document.querySelector('p')" },
+  real_403_long: { status: 403, body: page(`<main><article>${article()}${p('DELTA', 30)}</article></main>`), want: 'warn', has: [...ABC, 'DELTA'] },
+  status_doc: { body: page(`<main><article>${article('429 Too Many Requests')}${p('DELTA', 6)}</article></main>`), has: [...ABC, '429 Too Many Requests'], expr: "document.querySelector('h1')", exprHas: ['429 Too Many Requests'] },
+  captcha_article: { body: page(`<article><h1>How a CAPTCHA works</h1><p>ALPHA The words "verify you are human" are often seen. ${S.repeat(2)}</p><p>BRAVO Other times it is "are you a robot". ${S.repeat(2)}</p><p>CHARLIE End.</p></article>`), has: ABC },
+
+  // ── Errors and empty pages ──
+  error_500: { status: 500, body: page('<h1>Internal error</h1><p>Try again.</p>'), want: 'fail', expr: false },
+  soft_404: { status: 404, body: page(`<h1>Page not found</h1><p>${S.repeat(4)}</p>`), want: 'warn', expr: false },
+  empty: { body: page(''), want: 'fail' },
+  empty_shell: { body: page('<noscript>Enable JavaScript</noscript><div id="root"></div>'), want: 'fail' },
+  only_menu: { body: page(`${menu(30)}<div id="root">Loading…</div><script>1</script>`), want: 'warn', expr: false },
+  short_html: { body: page('<h1>Opening hours</h1><p>ALPHA Mon-Fri 9-18.</p>'), want: 'fail', reason: /too short/, expr: false },
+  password: { status: 401, headers: { 'www-authenticate': 'Basic realm="x"' }, body: page('<h1>401</h1>'), want: 'fail', cloak: { want: 'fail', reason: /user ?name and password/ } },
+
+  // ── The value of an expression ──
+  expr_values: {
+    body: page(`<main><article>${article()}</article></main>`), camofox: null, cloak: null,
+    expr: "({ el: document.querySelector('h1'), rows: [...document.querySelectorAll('p')].map((e) => [e, 1]), objects: [{ t: document.querySelector('h1') }], nodes: { all: document.querySelectorAll('h1') }, set: new Set(['SET1']), map: new Map([['key', 'MAP1']]), date: new Date(0), nothing: null })",
+    has: ['"el":"Title"', '["ALPHA ', '[{"t":"Title"}]', '{"all":["Title"]}', '["SET1"]', '{"key":"MAP1"}', '1970-01-01', '"nothing":null'], hasNot: ['ref: <Node>'],
+  },
+};
+
+// Parts of the pages above, never read alone.
+export const PARTS = {
+  ad: { body: page(`<p>ADVERT ${S}</p>`) },
+  policy: { body: page(`<h1>Privacy and cookies</h1>${p('ALPHA')}${p('BRAVO')}${p('CHARLIE')}`) },
+  consent: { body: page(`<p>We use cookies.</p>${p('Partners', 6)}<button>Accept</button>`) },
+};
+
+export const contentType = (c) => c.type || HTML;
