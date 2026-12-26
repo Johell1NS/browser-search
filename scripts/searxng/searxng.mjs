@@ -1,11 +1,16 @@
 #!/usr/bin/env node
 
 import { execSync } from "node:child_process";
+import { acquireLock, endTurn, reserveTurn, serviceKey } from "../lib/coordination.mjs";
 
 const SEARXNG_BASE = (process.env.SEARXNG_URL || "http://127.0.0.1:8080")
   .replace(/\/+$/, "")
   .replace(/\/search$/, "");
 const TIMEOUT_MS = Number(process.env.SEARXNG_TIMEOUT_MS) || 30000;
+const SERVICE = serviceKey("searxng", SEARXNG_BASE);
+// Time one command can spend waiting for the searches of other agents: beyond it, the queries already done
+// are returned and the others are listed in "not_run". Many shell tools stop a command after 120 s, and all would be lost.
+const MAX_OTHERS_WAIT_MS = 60000;
 const DEFAULT_LIMIT = 20;
 // Many shell tools hide or cut an output longer than about 30,000 characters: queries without an
 // explicit --limit return fewer results (never below MIN_LIMIT) to keep the whole output below this size.
@@ -40,8 +45,8 @@ Flags per "search":
 Variabili d'ambiente:
   SEARXNG_URL <url>          Indirizzo di SearXNG (default: http://127.0.0.1:8080)
   SEARXNG_TIMEOUT_MS <ms>    Timeout di ogni richiesta (default: 30000)
-  SEARXNG_QUERY_DELAY <ms>   Attesa tra query consecutive in modalita multi-query
-                             (default: 3000, 0 per disattivare)
+  SEARXNG_QUERY_DELAY <ms>   Attesa tra query consecutive, comprese quelle di altri agenti e
+                             comandi su questo computer (default: 3000, 0 per disattivare)
 
 Esempi:
   searxng.mjs search "Sanremo 2026"
@@ -154,7 +159,7 @@ async function searchOne(query, flags) {
     res = await get();
   } catch (err) {
     if (isTimeout(err)) fail(`SearXNG timeout after ${TIMEOUT_MS}ms`);
-    if (!(await tryRecover())) {
+    if (!(await recoverOnce())) {
       fail(`Connection to SearXNG failed: ${err.message}`);
     }
     try {
@@ -163,7 +168,7 @@ async function searchOne(query, flags) {
       fail(
         isTimeout(err2)
           ? `SearXNG timeout after ${TIMEOUT_MS}ms`
-          : `Connection to SearXNG failed after restart: ${err2.message}`
+          : `Connection to SearXNG failed again after the recovery: ${err2.message}`
       );
     }
   }
@@ -357,17 +362,35 @@ async function cmdSearch() {
 
   const delayMs = Number(process.env.SEARXNG_QUERY_DELAY ?? 3000);
   const results = [];
+  let othersWait = 0;
   for (let i = 0; i < groups.length; i++) {
-    if (i > 0 && delayMs > 0) {
-      process.stderr.write(`[rate-limit] waiting ${delayMs}ms before next query\n`);
-      await new Promise((r) => setTimeout(r, delayMs));
+    if (delayMs > 0) {
+      // Turns are shared with every other process that searches on this SearXNG. The gap after a query
+      // of this command is not time spent waiting for others.
+      const free = Date.now() + (i > 0 ? delayMs : 0);
+      const at = await reserveTurn(SERVICE, delayMs, i > 0 ? free + MAX_OTHERS_WAIT_MS - othersWait : Infinity);
+      if (at === null) break;
+      othersWait += Math.max(0, at - free);
+      const wait = Math.max(at, i > 0 ? free : 0) - Date.now();
+      if (wait > 0) {
+        process.stderr.write(`[rate-limit] waiting ${wait}ms before next query${at - free > 500 ? " (other searches are running)" : ""}\n`);
+        await new Promise((r) => setTimeout(r, wait));
+      }
     }
     results.push(await searchOne(groups[i].query, groups[i].flags));
+    if (delayMs > 0) await endTurn(SERVICE, delayMs);
   }
+  const notRun = groups.slice(results.length).map((g) => g.query);
 
   const build = (limit) => {
     const list = applyLimit(results, groups, limit);
-    return queryForm ? { ok: true, searches: list } : { ok: true, ...list[0] };
+    if (!queryForm) return { ok: true, ...list[0] };
+    const out = { ok: true, searches: list };
+    if (notRun.length) {
+      out.not_run = notRun;
+      out.warning = `${notRun.length} query(ies) not run (see not_run): other agents are searching on this computer and the wait was too long. Work with these results, then run only those queries in a new command.`;
+    }
+    return out;
   };
   let limit = DEFAULT_LIMIT;
   let out = build(limit);
@@ -412,6 +435,29 @@ function normUrl(u) {
     return (x.host.replace(/^www\./, "") + x.pathname.replace(/\/+$/, "") + x.search).toLowerCase();
   } catch {
     return String(u);
+  }
+}
+
+// The server answers, whatever it says: no search is sent to the engines.
+async function isUp() {
+  try {
+    return (await fetch(`${SEARXNG_BASE}/healthz`, { signal: AbortSignal.timeout(5000) })).status < 500;
+  } catch {
+    return false;
+  }
+}
+
+// Several processes can find SearXNG down together: one restarts it, the others wait and find it running.
+async function recoverOnce() {
+  const lock = await acquireLock(`${SERVICE}-repair`, {
+    waitMs: 80_000,
+    onWait: () => process.stderr.write("[recovery] another process is restarting SearXNG, waiting...\n"),
+  });
+  try {
+    if (await isUp()) return true;
+    return lock.ok ? await tryRecover() : false;
+  } finally {
+    lock.release();
   }
 }
 
@@ -461,15 +507,10 @@ async function tryRecover() {
   }
   const deadline = Date.now() + 30_000;
   while (Date.now() < deadline) {
-    try {
-      const res = await fetch(`${SEARXNG_BASE}/search?format=json&q=health`, {
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-      });
-      if (res.ok) {
-        process.stderr.write("[recovery] SearXNG is back up\n");
-        return true;
-      }
-    } catch {}
+    if (await isUp()) {
+      process.stderr.write("[recovery] SearXNG is back up\n");
+      return true;
+    }
     await new Promise((r) => setTimeout(r, 1000));
   }
   process.stderr.write("[recovery] SearXNG did not respond within 30s\n");

@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { eventSince, lockedByOthers, RUN_ID, serviceKey } from './lib/coordination.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const activeChildren = new Set();
@@ -64,7 +65,8 @@ function log(msg) {
 
 function run(cmd, args, opts = {}) {
   const timeout = opts.timeout || 30000;
-  const env = { ...process.env, ...(opts.env || {}) };
+  // This run and the processes it starts are one user of Camofox (see lib/coordination.mjs).
+  const env = { ...process.env, BROWSER_SEARCH_RUN_ID: RUN_ID, ...(opts.env || {}) };
   // camofox.mjs stops by itself (closing its tabs) before the kill would hit it: deadline, then up to
   // 6s for a tab still being created (to close it, not leave it open) and 3s to close the tabs.
   if (cmd === CAMOFOX) {
@@ -239,6 +241,14 @@ function parseArgs() {
 // ── Camofox ──────────────────────────────────────────────────────────────────
 
 const CHILD_ENV = { CAMOFOX_SKIP_PREPARE: '1' };
+const CAMOFOX_SERVICE = serviceKey('camofox', process.env.CAMOFOX_URL || 'http://localhost:9377');
+
+// Another process repaired Camofox (or is doing it) while the page was being read: its tab was closed with
+// all the others, so the failure says nothing about the page. An HTTP error is instead an answer of the site.
+function lostToRepair(r, since) {
+  return !r.ok && r.blocked && !(r.httpStatus >= 400)
+    && (eventSince(`${CAMOFOX_SERVICE}-repair-start`, since, { othersOnly: true }) || lockedByOthers(`${CAMOFOX_SERVICE}-repair`));
+}
 
 function httpStatusOf(data) {
   const v = data?.httpStatus ?? data?.results?.[0]?.httpStatus;
@@ -449,19 +459,34 @@ async function processCamofox(url, opts) {
   }
   const ctx = { httpStatus: null };
   const steps = [];
-  const r = opts.expr ? await camofoxExpr(url, opts, ctx, steps, start) : await camofoxRead(url, opts, ctx, steps, start);
+  const read = () => (opts.expr ? camofoxExpr(url, opts, ctx, steps, start) : camofoxRead(url, opts, ctx, steps, start));
+  let r = await read();
+  let lost = 0;
+  if (lostToRepair(r, start)) {
+    log(`${url}: Camofox was being repaired by another process, reading the page again`);
+    // "prepare" waits for the end of the repair and checks that tabs open.
+    const prep = await run(CAMOFOX, ['prepare'], { timeout: 100000, env: { ...CHILD_ENV } });
+    if (!prep.failed) {
+      for (const s of steps) if (!s.ok) s.reason = `Camofox repaired by another process meanwhile (${s.reason})`;
+      lost = steps.length;
+      ctx.httpStatus = null;
+      r = await read();
+    }
+  }
+  const current = steps.slice(lost); // only these steps say how Camofox is now
   let ssl = null;
   for (const s of steps) {
     const why = sslReason(s.reason);
     if (why) s.reason = ssl = why;
   }
   if (!r.ok && ssl) r.reason = ssl;
-  if (!r.ok && steps.some((s) => /camofox_stuck/.test(s.reason || ''))) {
+  if (!r.ok && current.some((s) => /camofox_stuck/.test(s.reason || ''))) {
     markCamofoxStuck('restart failed');
-  } else if (!r.ok && opts.escalate && !camofoxProbed && steps.some(isTimeoutStep)) {
+  } else if (!r.ok && opts.escalate && !camofoxProbed && current.some(isTimeoutStep)) {
     // A timeout can be a slow site or a stuck browser: a test tab tells them apart (once per run).
     camofoxProbed = true;
-    const p = await run(CAMOFOX, ['probe'], { timeout: 35000, env: CHILD_ENV });
+    // 50 s: with other agents reading, the test tab is waited up to 35 s.
+    const p = await run(CAMOFOX, ['probe'], { timeout: 50000, env: CHILD_ENV });
     if (p.data?.healthy !== true) markCamofoxStuck(`${new URL(url).host} timed out and a test tab did not open`);
   }
   return r;
