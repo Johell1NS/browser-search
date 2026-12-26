@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { markSeen, serviceKey } from "../lib/coordination.mjs";
 import { CLEAN_CLONE_EXPR, PAGE_TEXT_EXPR, FULLER_TEXT_FN } from "./page-clone.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -11,6 +12,7 @@ const SESSION_KEY = "default";
 const BASE_URL = (process.env.CAMOFOX_URL || "http://localhost:9377").replace(/\/+$/, "");
 // Docker recovery (container restart) only makes sense when Camofox runs on this machine.
 const IS_LOCAL = /^(localhost|127(\.\d+){3}|0\.0\.0\.0|\[::1\])$/.test(new URL(BASE_URL).hostname);
+const SERVICE = serviceKey("camofox", BASE_URL);
 const API_KEY = (process.env.CAMOFOX_API_KEY || "").trim();
 const ADMIN_KEY = (process.env.CAMOFOX_ADMIN_KEY || "").trim();
 // CAMOFOX_ACCESS_KEY gates every route except /health on the server, and is also
@@ -33,7 +35,7 @@ function keyHint(path, status, text) {
   return ` — ${name} is ${set ? "different from the one of the Camofox container" : "not set in the environment of this script"} (see "API keys" in docker/setup.md)`;
 }
 
-async function request(method, path, { body, headers: extraHeaders = {}, rawOutput, timeoutMs = REQUEST_TIMEOUT_MS, quiet = false } = {}) {
+async function request(method, path, { body, headers: extraHeaders = {}, rawOutput, timeoutMs = REQUEST_TIMEOUT_MS, signal, quiet = false } = {}) {
   const url = `${BASE_URL}${path}`;
   const urlObj = new URL(url);
 
@@ -64,7 +66,8 @@ async function request(method, path, { body, headers: extraHeaders = {}, rawOutp
     headers["x-admin-key"] = ADMIN_KEY;
   }
 
-  const opts = { method, headers, signal: AbortSignal.timeout(timeoutMs) };
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const opts = { method, headers, signal: signal ? AbortSignal.any([timeout, signal]) : timeout };
   if (body && method !== "GET") {
     opts.body = JSON.stringify(body);
   }
@@ -72,6 +75,9 @@ async function request(method, path, { body, headers: extraHeaders = {}, rawOutp
   if (!quiet) logStep(`${method} ${path}`);
 
   const res = await fetch(finalUrl, opts);
+  // The browser did something on a tab: the other processes see that Camofox is slow, not stuck.
+  if (res.ok && path.startsWith("/tabs/") && method !== "DELETE" && !path.endsWith("/downloads")) markSeen(SERVICE);
+  if (res.ok && path === "/tabs" && method === "POST") markSeen(SERVICE);
 
   if (rawOutput) {
     return res;
@@ -107,10 +113,11 @@ async function stop() {
   return request("POST", "/stop", { body: {} });
 }
 
-async function createTab(url, { timeoutMs } = {}) {
+async function createTab(url, { timeoutMs, signal } = {}) {
   return request("POST", "/tabs", {
     body: { userId: USER_ID, sessionKey: SESSION_KEY, url },
     ...(timeoutMs ? { timeoutMs } : {}),
+    ...(signal ? { signal } : {}),
   });
 }
 
@@ -268,6 +275,7 @@ export {
   SESSION_KEY,
   BASE_URL,
   IS_LOCAL,
+  SERVICE,
   logStep,
   request,
   health,

@@ -6,6 +6,7 @@ import { tmpdir, homedir } from "node:os";
 import { execSync } from "node:child_process";
 import * as client from "./camofox-client.mjs";
 import { domToText } from "./page-clone.mjs";
+import { acquireLock, eventSince, lastSeen, lockedByOthers, markEvent } from "../lib/coordination.mjs";
 
 const subcommand = process.argv[2];
 // Container restarted when the browser cannot recover by itself.
@@ -69,12 +70,19 @@ async function maybeResetStorage() {
     try {
       if (Date.now() - statSync(marker).mtimeMs < days * 86400000) return;
     } catch {}
-    const h = await client.health();
-    if (h.activeSessions > 0) return;
-    await client.resetStorageState();
-    client.logStep("storage persistito azzerato (pulizia periodica)");
-    mkdirSync(dirname(marker), { recursive: true });
-    writeFileSync(marker, new Date().toISOString());
+    // Mai mentre un altro processo avvia o ripara il browser: la sessione starebbe rileggendo quel file.
+    const lock = await acquireLock(REPAIR_LOCK);
+    if (!lock.ok) return;
+    try {
+      const h = await client.health();
+      if (h.activeSessions > 0) return;
+      await client.resetStorageState();
+      client.logStep("storage persistito azzerato (pulizia periodica)");
+      mkdirSync(dirname(marker), { recursive: true });
+      writeFileSync(marker, new Date().toISOString());
+    } finally {
+      lock.release();
+    }
   } catch (err) {
     client.logStep(`pulizia storage saltata: ${String(err.message || err).slice(0, 400)}`);
   }
@@ -87,7 +95,7 @@ Subcomandi:
   health                              Stato del browser
   prepare                             Pulizia storage periodica + browser pronto (prima di comandi in parallelo);
                                        apre una tab di prova; se non si apre riavvia il browser, e se non basta il container
-  probe                               Il browser apre davvero una tab? ({"healthy": true|false}, ~25 s max)
+  probe                               Il browser apre davvero una tab? ({"healthy": true|false}, ~25 s max; 35 s se altri processi stanno leggendo)
   start                               Avvia browser
   stop                                Ferma browser
   readability <url1> [url2 ...] [--min-chars N]
@@ -125,6 +133,48 @@ function fail(msg, details) {
 
 function ok(data) {
   process.stdout.write(JSON.stringify({ ok: true, ...data }) + "\n");
+}
+
+// ── Several processes on the same Camofox ──
+// Starting, stopping and restarting the browser or the container is done by one process at a time: it closes
+// the tabs of all the others. Who waited checks again before doing the same.
+const REPAIR_LOCK = `${client.SERVICE}-repair`;
+const REPAIR_WAIT_MS = 120_000;
+let repairLock = null;
+// When this process last closed everybody's tabs: the answers given before say nothing on the browser of now.
+let repairedAt = 0;
+
+async function waitForRepair() {
+  if (repairLock || !lockedByOthers(REPAIR_LOCK)) return;
+  client.logStep("un altro processo sta avviando o riparando Camofox: attendo...");
+  const deadline = Date.now() + REPAIR_WAIT_MS;
+  while (Date.now() < deadline && lockedByOthers(REPAIR_LOCK)) await new Promise((r) => setTimeout(r, 500));
+}
+
+// since: when this process began to see the problem. If somebody else worked on Camofox after it,
+// stillNeeded() decides whether there is still something to do.
+async function underRepairLock(since, stillNeeded, fn) {
+  if (repairLock) return fn();
+  const lock = await acquireLock(REPAIR_LOCK, {
+    waitMs: REPAIR_WAIT_MS,
+    onWait: () => client.logStep("un altro processo sta avviando o riparando Camofox: attendo..."),
+  });
+  if (!lock.ok) throw new Error("another process has been repairing Camofox for too long");
+  repairLock = lock;
+  try {
+    if ((lock.waited || eventSince(`${client.SERVICE}-repair-end`, since, { othersOnly: true })) && !(await stillNeeded())) return;
+    return await fn();
+  } finally {
+    markEvent(`${client.SERVICE}-repair-end`);
+    repairLock = null;
+    lock.release();
+  }
+}
+
+// To be called just before closing the tabs of every process: who loses its page knows why (smart-extract reads it again).
+function markRepair() {
+  repairedAt = Date.now();
+  markEvent(`${client.SERVICE}-repair-start`);
 }
 
 // True when the server answers /health within 5s, even with an error status (e.g. 503 while recovering).
@@ -180,7 +230,10 @@ async function ensureServerReachable() {
     } else {
       // Running but silent: it may still be booting, give it a moment before restarting it.
       if (await waitForServer(15_000)) return;
+      // Overloaded: other processes are still getting answers.
+      if (lastSeen(client.SERVICE) > Date.now() - 15_000 && await waitForServer(20_000)) return;
       client.logStep(`Camofox not reachable: container ${CONTAINER} does not answer, docker restart...`);
+      markRepair();
       docker(`restart ${CONTAINER}`);
     }
   } catch (err) {
@@ -191,7 +244,22 @@ async function ensureServerReachable() {
   client.logStep("Camofox server reachable again");
 }
 
+async function browserReady() {
+  try {
+    const h = await client.request("GET", "/health", { timeoutMs: 5000 });
+    return !!(h.browserRunning && h.browserConnected && (h.consecutiveFailures || 0) <= 5);
+  } catch {
+    return false;
+  }
+}
+
 async function ensureBrowser({ forceVerify = false } = {}) {
+  await waitForRepair();
+  if (!forceVerify && await browserReady()) return;
+  await underRepairLock(Date.now(), async () => !(await browserReady()), () => startBrowser({ forceVerify }));
+}
+
+async function startBrowser({ forceVerify }) {
   await ensureServerReachable();
   if (!forceVerify) {
     try {
@@ -227,6 +295,7 @@ async function ensureBrowser({ forceVerify = false } = {}) {
         throw new Error("remote camofox");
       }
       client.logStep("Recupero via client.start() non riuscito, riavvio container...");
+      markRepair();
       try {
         execSync(`docker restart ${CONTAINER}`, { stdio: "pipe", windowsHide: true });
       } catch (restartErr) {
@@ -257,7 +326,8 @@ async function ensureBrowser({ forceVerify = false } = {}) {
     await new Promise((r) => setTimeout(r, delay * 1000));
     client.logStep(`Smoke test browser (attesa ${delay}s)...`);
     try {
-      const tab = await createTrackedTab("http://example.com", { timeoutMs: COLD_TAB_MS });
+      const tab = await openTestTab(COLD_TAB_MS);
+      if (!tab) return; // lento, ma altri processi stanno leggendo
       try {
         await client.evaluate(tab.tabId, "document.readyState === 'complete' || document.readyState === 'interactive' ? 'ok' : 'loading'");
         client.logStep("Smoke test superato, browser operativo");
@@ -290,6 +360,49 @@ async function ensureBrowser({ forceVerify = false } = {}) {
 const WARM_TAB_MS = 8000;
 const COLD_TAB_MS = 20000;
 
+// Oltre questo tempo una tab di prova non si aspetta piu', anche se altri processi ricevono risposte.
+const TEST_TAB_MAX_MS = 35000;
+
+// Tab di prova. Si aspetta finche' Camofox risponde a qualcuno: con piu' agenti insieme puo' essere solo lento,
+// e una riparazione chiuderebbe le tab di tutti. E' bloccato quando per windowMs nessun processo riceve risposte:
+// allora lancia TimeoutError (o l'errore del server). null: non aperta in TEST_TAB_MAX_MS, ma altri lavorano.
+async function openTestTab(windowMs) {
+  const start = Date.now();
+  const lastAnswer = (opts) => {
+    const at = lastSeen(client.SERVICE, opts);
+    return at > repairedAt ? at : 0;
+  };
+  for (;;) {
+    const ctrl = new AbortController();
+    let settled = null;
+    // Il timeout piu' lungo dell'attesa serve a chiudere la tab se si apre dopo che si e' smesso di aspettarla.
+    const create = createTrackedTab("http://example.com", { timeoutMs: TEST_TAB_MAX_MS + 10000, signal: ctrl.signal })
+      .then((tab) => (settled = { tab }), (err) => (settled = { err }));
+    const attemptStart = Date.now();
+    while (!settled) {
+      const quietSince = Math.max(attemptStart, lastAnswer());
+      const left = Math.min(quietSince + windowMs, start + TEST_TAB_MAX_MS) - Date.now();
+      if (left <= 0) break;
+      await Promise.race([create, new Promise((r) => setTimeout(r, Math.min(left, 500)))]);
+    }
+    if (settled?.tab) return settled.tab;
+    const now = Date.now();
+    const othersWork = lastAnswer({ othersOnly: true }) > now - windowMs;
+    if (!settled) {
+      if (now - start >= TEST_TAB_MAX_MS && othersWork) {
+        client.logStep("tab di prova non aperta, ma altri processi ricevono risposte: Camofox e' lento, non bloccato");
+        create.then(() => { if (settled.tab) closeTrackedTab(settled.tab.tabId).catch(() => {}); });
+        return null;
+      }
+      ctrl.abort();
+      throw Object.assign(new Error(`a test tab did not open and no process got an answer for ${windowMs} ms`), { name: "TimeoutError" });
+    }
+    if (!othersWork) throw settled.err;
+    if (now - start >= TEST_TAB_MAX_MS) return null;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+
 async function hasOpenSession() {
   try {
     return (await client.request("GET", "/health", { timeoutMs: 5000, quiet: true })).activeSessions > 0;
@@ -309,6 +422,7 @@ function canRestartContainer() {
 async function restartContainer(why) {
   containerRestarted = true;
   client.logStep(`Camofox bloccato (${why}): docker restart ${CONTAINER}...`);
+  markRepair();
   try {
     docker(`restart -t 5 ${CONTAINER}`);
   } catch (err) {
@@ -334,10 +448,11 @@ const failedFast = (startedAt) => Date.now() - startedAt < 10000;
 async function isBrowserStuck(urlToCheck = null) {
   let tab;
   try {
-    tab = await createTrackedTab("http://example.com", { timeoutMs: (await hasOpenSession()) ? WARM_TAB_MS : COLD_TAB_MS });
+    tab = await openTestTab((await hasOpenSession()) ? WARM_TAB_MS : COLD_TAB_MS);
   } catch {
     return true;
   }
+  if (!tab) return false;
   let file = null;
   try {
     if (urlToCheck) file = await downloadedFile(tab.tabId, urlToCheck);
@@ -371,7 +486,20 @@ async function downloadedFile(tabId, url) {
 // Se il riavvio non riesce l'errore porta il marcatore "camofox_stuck": smart-extract salta Camofox per gli URL restanti.
 // Con la sessione aperta basta di solito fermare il browser (/stop) e riavviarlo; se /stop non risponde (8 s), o se
 // la sessione non si e' mai aperta (creazione appesa, vedi COLD_TAB_MS), si riavvia subito il container.
-async function recoverStuckBrowser() {
+// since: quando questo processo ha iniziato a vedere il problema (vedi underRepairLock).
+async function recoverStuckBrowser(since) {
+  try {
+    await underRepairLock(since, async () => {
+      if (!(await serverReachable())) await waitForServer(30_000);
+      return isBrowserStuck();
+    }, repairBrowser);
+  } catch (err) {
+    if (err.status === 500 && /^camofox_stuck/.test(err.message)) throw err;
+    throw Object.assign(new Error(`camofox_stuck: ${err.message}`), { status: 500 });
+  }
+}
+
+async function repairBrowser() {
   client.logStep("Creazione tab bloccata, provo a ripristinare Camofox...");
   try {
     let restartError = null;
@@ -386,6 +514,7 @@ async function recoverStuckBrowser() {
       }
     }
     if (!restarted) {
+      markRepair();
       try {
         await client.request("POST", "/stop", { body: {}, timeoutMs: 8000 });
       } catch (err) {
@@ -440,7 +569,7 @@ async function withRecoverableTab(url, fn, { waitMs = 0, maxRetries = 1 } = {}) 
       }
       if (isStuckTabError(err) && !recovered && !NO_RECOVERY && await isBrowserStuck(failedFast(startedAt) ? url : null)) {
         recovered = true;
-        await recoverStuckBrowser();
+        await recoverStuckBrowser(startedAt);
         continue;
       }
       throw err;
@@ -723,7 +852,7 @@ async function cmdTab(sub, args) {
           }
           if (isStuckTabError(err) && !recovered && !NO_RECOVERY && await isBrowserStuck(failedFast(startedAt) ? url : null)) {
             recovered = true;
-            await recoverStuckBrowser();
+            await recoverStuckBrowser(startedAt);
             continue;
           }
           throw err;
@@ -842,6 +971,8 @@ async function cmdTab(sub, args) {
 
 const [,, , ...args] = process.argv;
 
+if (!["health", "start", "stop", "tab"].includes(subcommand) || args[0] === "open") await waitForRepair();
+
 // CAMOFOX_SKIP_PREPARE=1: the caller (smart-extract) already ran "prepare" once, so parallel
 // processes neither check the storage age nor race to reset it while tabs are open.
 if (!process.env.CAMOFOX_SKIP_PREPARE && (["readability", "evaluate", "snapshot", "screenshot", "pdf"].includes(subcommand) || (subcommand === "tab" && args[0] === "open"))) {
@@ -860,9 +991,10 @@ switch (subcommand) {
     try {
       await maybeResetStorage();
       await ensureBrowser();
+      const since = Date.now();
       if (await isBrowserStuck()) {
         if (NO_RECOVERY) throw new Error("camofox_stuck: tabs do not open");
-        await recoverStuckBrowser();
+        await recoverStuckBrowser(since);
         recovered = true;
         if (await isBrowserStuck()) throw new Error("camofox_stuck: tabs still do not open after the browser restart");
       }
