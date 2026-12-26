@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { eventSince, lockedByOthers, RUN_ID, serviceKey } from './lib/coordination.mjs';
+import { snapshotToText } from './lib/snapshot-text.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const activeChildren = new Set();
@@ -43,7 +44,7 @@ OPTIONS:
   --verbose             Diagnostic logs on stderr.
 
 BEHAVIOR:
-  - Every URL goes through Camofox (readability → snapshot → rendered text, one page load).
+  - Every URL goes through Camofox (readability → rendered text → snapshot, one page load).
     A PDF is read from the browser's PDF viewer, every page (source "camofox-pdf").
   - Every URL that fails is retried automatically with CloakBrowser, all in one browser.
     HTTP 403, 429 or 503 with a short page is a failure too: it is a challenge or a block page.
@@ -268,17 +269,12 @@ function snapshotText(s) {
   return typeof s === 'string' ? s : (s.text || s.snapshot || JSON.stringify(s));
 }
 
-// Snapshot lines whose words are all in the consent banner are left out. The rest stays: the snapshot
-// also sees the iframes, which the rendered text does not.
-function withoutBanner(snap, banner) {
-  if (!snap || !banner) return snap;
+// Snapshot lines whose words are all in the consent banner are left out.
+function withoutBanner(text, banner) {
+  if (!text || !banner) return text;
   const flat = (t) => t.replace(/\s+/g, ' ').trim();
   const b = flat(banner);
-  const kept = snap.split('\n').filter((line) => {
-    const said = flat(line.replace(/^\s*- \/url:.*$/, '').replace(/^\s*- [\w-]+/, '').replace(/\[[^\]]*\]/g, '').replace(/^[\s:"]+|[\s:"]+$/g, ''));
-    return said && !b.includes(said);
-  });
-  return kept.join('\n');
+  return text.split('\n').filter((line) => flat(line) && !b.includes(flat(line))).join('\n');
 }
 
 // Camofox stuck and the restart in camofox.mjs did not help: the remaining URLs skip Camofox.
@@ -415,13 +411,21 @@ async function camofoxRead(url, opts, ctx, steps, start) {
     });
   }
   if (item?.readability?.text) candidates.push({ source: 'camofox-readability', content: item.readability.text, title: item.readability.title || '' });
-  const snap = withoutBanner(snapshotText(item?.snapshot), item?.consentBanner);
-  if (snap) candidates.push({ source: 'camofox-snapshot', content: snap });
   const rendered = smartStringify(item?.renderedText);
   if (rendered) {
     const c = { source: 'camofox-render-text', content: rendered, title: item?.readability?.title || '' };
     // Readability kept a small block of a much longer page, or lost some paragraphs: the fuller text comes first.
     if (item?.partialReadability) candidates.unshift(c);
+    else candidates.push(c);
+  }
+  // The snapshot comes last: it is the page without its layout. Only the snapshot sees the iframes, though:
+  // it comes before the rendered text when most of the text of the page is there.
+  const snap = snapshotToText(snapshotText(item?.snapshot));
+  const snapText = withoutBanner(snap.text, item?.consentBanner);
+  if (snapText) {
+    const c = { source: 'camofox-snapshot', content: snapText, title: item?.readability?.title || '' };
+    const i = candidates.findIndex((x) => x.source === 'camofox-render-text');
+    if (i >= 0 && snap.iframeChars >= opts.minChars && snap.iframeChars > rendered.length) candidates.splice(i, 0, c);
     else candidates.push(c);
   }
 

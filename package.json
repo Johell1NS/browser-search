@@ -1,6 +1,6 @@
 {
   "name": "browser-search",
-  "version": "3.3.19",
+  "version": "3.3.20",
   "description": "Multi-tier web search & browser automation for AI agents. SearXNG + Camofox + CloakBrowser.",
   "private": false,
   "dependencies": {
