@@ -9,7 +9,7 @@ import { detectChallenge, extractState, waitForChallenge } from './challenges.mj
 import { validateUrlWithDns } from './lib/url-validation.mjs';
 import { RateLimiter } from './lib/rate-limiter.mjs';
 import { acquireSession } from './lib/session.mjs';
-import { CLEAN_CLONE_EXPR, PAGE_TEXT_EXPR, FULLER_TEXT_FN, domToText } from '../camofox/page-clone.mjs';
+import { CLEAN_CLONE_EXPR, PAGE_TEXT_EXPR, FULLER_TEXT_FN, ARTICLE_TEXT_FN, domToText } from '../camofox/page-clone.mjs';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -269,8 +269,8 @@ async function extractReadability(page) {
   const expr =
     "try { if (window.trustedTypes && !trustedTypes.defaultPolicy) trustedTypes.createPolicy('default', { createHTML: (s) => s }); } catch (e) {}\n" +
     js +
-    `;(() => { const a = new Readability(${CLEAN_CLONE_EXPR}).parse();` +
-    ' return a && a.textContent ? { title: a.title || null, text: a.textContent.replace(/\\n{3,}/g, "\\n\\n").trim(), fuller: ' + `${FULLER_TEXT_FN}(a.textContent)` + ', publishedTime: a.publishedTime || null, byline: a.byline || null } : null; })()';
+    `;(() => { const a = new Readability(${CLEAN_CLONE_EXPR}, { serializer: (el) => el }).parse(); const t = a && a.content ? ${ARTICLE_TEXT_FN}(a.content) : null;` +
+    ' return t && t.text ? { title: a.title || null, text: t.text, own: t.own, fuller: ' + `${FULLER_TEXT_FN}(a.textContent)` + ', publishedTime: a.publishedTime || null, byline: a.byline || null } : null; })()';
   try { return await page.evaluate(expr); } catch { return null; }
 }
 
@@ -424,10 +424,10 @@ async function fetchInContext(context, url, opts, existingPage = null) {
       if (art?.publishedTime) meta.publishedTime = art.publishedTime;
       if (art?.byline) meta.byline = art.byline;
       const text = await page.evaluate(PAGE_TEXT_EXPR).then((r) => r.text).catch(() => '');
-      // Readability that kept less than 1000 characters and less than a third of the page usually picked
-      // the wrong block. Measured without the layout whitespace, which can more than double the length.
+      // Readability that kept less than 1000 useful characters (no links, no hidden text) and less than a
+      // third of the page usually picked the wrong block.
       const size = (t) => t.replace(/\s+/g, ' ').trim().length;
-      if (art?.text && (size(art.text) >= 1000 || size(art.text) * 3 >= size(text))) {
+      if (art?.text && (art.own >= 1000 || art.own * 3 >= size(text))) {
         // Paragraphs of the article missing from it: the text that holds them all is used.
         content = art.fuller?.text || art.text;
         if (art.fuller) format = 'text';

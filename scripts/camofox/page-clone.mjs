@@ -63,8 +63,12 @@ const TEXT_OF_FN = `((root, found) => {
   return { text, banner };
 })`;
 
-// The rendered text of the whole page without the banners.
-export const PAGE_TEXT_EXPR = `${TEXT_OF_FN}(document.body)`;
+// The rendered text of the whole page without the banners. Runs of empty lines become one, except in a text
+// file (the browser shows it as a single <pre>), which stays as it is.
+export const PAGE_TEXT_EXPR = `((r) => {
+  if (!document.querySelector('body > pre:only-child')) r.text = r.text.replace(/\\n(?:[^\\S\\n]*\\n){2,}/g, '\\n\\n');
+  return r;
+})(${TEXT_OF_FN}(document.body))`;
 
 // Readability keeps the block with the highest score and drops the ones beside it: sections of a manual, parts
 // of an article split by ads, code samples. Nothing in its result says so. This function takes the text it
@@ -168,3 +172,77 @@ export function domToText(expr) {
   return v && typeof v.then === 'function' ? v.then(convert) : convert(v);
 })()`;
 }
+
+// The text of the article found by Readability (its element, not its textContent, which keeps the layout of
+// the HTML source: thousands of spaces and empty lines, and words of different blocks stuck together).
+// Returns { text, own }. own is how much of it says something: text outside links that is visible on the page
+// or long enough to be a paragraph (a closed panel). Menus, lists of tags and hidden boxes do not count, so a
+// low value means that Readability picked the wrong block.
+export const ARTICLE_TEXT_FN = `((root) => {
+  const flat = (t) => (t || '').replace(/\\s+/g, '');
+  const blockTag = /^(ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|CAPTION|DD|DETAILS|DIV|DL|DT|FIELDSET|FIGCAPTION|FIGURE|FOOTER|FORM|H[1-6]|HEADER|HR|LI|MAIN|NAV|OL|P|PRE|SECTION|SUMMARY|TABLE|TBODY|TFOOT|THEAD|TR|UL)$/;
+  const spaced = /^(BLOCKQUOTE|DL|FIGURE|H[1-6]|OL|P|PRE|SECTION|TABLE|UL)$/;
+  const skipped = /^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT)$/i;
+  const seen = flat(document.body.innerText);
+  const blocks = new Map();
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const t = flat(walker.currentNode.data);
+    let el = walker.currentNode.parentElement;
+    if (!t || !el || skipped.test(el.tagName)) continue;
+    const link = el.closest('a');
+    while (el !== root && !blockTag.test(el.tagName) && el.parentElement) el = el.parentElement;
+    const b = blocks.get(el) || { el, size: 0, links: 0, shown: 0 };
+    b.size += t.length;
+    if (link) b.links += t.length;
+    else if (seen.includes(t)) b.shown += t.length;
+    blocks.set(el, b);
+  }
+  const all = [...blocks.values()];
+  const isProse = (b) => b.size >= 60 && b.links * 2 <= b.size;
+  const own = all.reduce((n, b) => n + (isProse(b) ? b.size - b.links : b.shown), 0);
+  // Menus before the article: boxes made of links that come before the first paragraph, outside the smallest
+  // element that holds nearly all the paragraphs.
+  const drop = new Set();
+  const prose = all.filter(isProse);
+  const total = prose.reduce((n, b) => n + b.size, 0);
+  if (total >= 500) {
+    const inside = new Map(), size = new Map(), links = new Map();
+    const add = (map, el, n) => { for (let e = el; e; e = e.parentElement) map.set(e, (map.get(e) || 0) + n); };
+    for (const b of all) { add(size, b.el, b.size); add(links, b.el, b.links); }
+    for (const b of prose) add(inside, b.el, b.size);
+    let box = root;
+    for (let next = box; next;) { box = next; next = [...box.children].find((c) => (inside.get(c) || 0) >= total * 0.95); }
+    for (let e = box; e !== root && e.parentElement; e = e.parentElement) {
+      for (let p = e.previousElementSibling; p; p = p.previousElementSibling) {
+        const n = size.get(p) || 0;
+        if (n >= 100 && !inside.get(p) && (links.get(p) || 0) >= n * 0.7) drop.add(p);
+      }
+    }
+  }
+  // Breaks are marked first and written at the end, so that two blocks in a row do not add up to an empty line:
+  // \\x01 new line, \\x02 empty line, \\x03 <br>. Code keeps its spaces and line breaks.
+  const code = [];
+  const out = [];
+  const walk = (node) => {
+    if (node.nodeType === 3) { out.push(node.data.replace(/\\s+/g, ' ')); return; }
+    if (node.nodeType !== 1 || drop.has(node) || skipped.test(node.tagName)) return;
+    const tag = node.tagName;
+    if (tag === 'BR') { out.push('\\x03'); return; }
+    const edge = spaced.test(tag) ? '\\x02' : blockTag.test(tag) ? '\\x01' : '';
+    if (tag === 'PRE' || (tag === 'CODE' && node.textContent.trim().includes('\\n'))) {
+      const copy = node.cloneNode(true);
+      copy.querySelectorAll('br').forEach((br) => br.replaceWith('\\n'));
+      code.push(copy.textContent.replace(/^\\s*\\n|\\s+$/g, ''));
+      out.push('\\x02\\0' + (code.length - 1) + '\\0\\x02');
+      return;
+    }
+    out.push(edge);
+    node.childNodes.forEach(walk);
+    out.push(tag === 'TD' || tag === 'TH' ? '\\t' : edge);
+  };
+  walk(root);
+  const text = out.join('').replace(/[ \\t\\x01-\\x03]+/g, (m) => (/\\x02|\\x03[^\\x03]*\\x03/.test(m) ? '\\n\\n' : /[\\x01\\x03]/.test(m) ? '\\n' : m.includes('\\t') ? '\\t' : ' ')).trim()
+    .replace(/\\0(\\d+)\\0/g, (m, i) => code[i]);
+  return { text, own };
+})`;
