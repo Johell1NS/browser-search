@@ -6,7 +6,7 @@
 // v2.2.0 — Several URLs in one browser, bounded networkidle wait, readability format.
 
 import { detectChallenge, extractState, waitForChallenge } from './challenges.mjs';
-import { passInterstitial } from '../lib/interstitial.mjs';
+import { INCOMPLETE, passInterstitial } from '../lib/interstitial.mjs';
 import { validateUrlWithDns } from './lib/url-validation.mjs';
 import { RateLimiter } from './lib/rate-limiter.mjs';
 import { acquireSession } from './lib/session.mjs';
@@ -462,9 +462,10 @@ async function fetchInContext(context, url, opts, existingPage = null) {
       content = await pageText(page);
     }
 
-    const interstitial = passed && !passed.passed ? passed.type : null;
+    const interstitial = passed && !passed.passed && !INCOMPLETE[passed.type] ? passed.type : null;
     // After an intermediate page the first response says nothing about the page that was read.
-    const httpStatus = passed?.passed ? passed.httpStatus : (navResponse?.status?.() ?? null);
+    const firstStatus = navResponse?.status?.() ?? null;
+    const httpStatus = !passed?.passed ? firstStatus : passed.httpStatus ?? (INCOMPLETE[passed.type] ? firstStatus : null);
     // With an HTTP error the length of the whole page tells a block page (short) from real content.
     const pageChars = httpStatus >= 400 ? (await withTimeout(pageText(page), 5000, 'text').catch(() => '')).trim().length : null;
 

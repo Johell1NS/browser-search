@@ -9,10 +9,12 @@ Script: `<skill_dir>/scripts/camofox/camofox.mjs`
 ### Screenshot
 
 ```bash
-exec node <skill_dir>/scripts/camofox/camofox.mjs screenshot <url> [output-path]
+exec node <skill_dir>/scripts/camofox/camofox.mjs screenshot <url> [output-path] [--fullpage]
 ```
 
-Add `--fullpage` for full-page screenshot. ⚠️ Writes a PNG file (breaks read-only rule).
+`--fullpage` takes the whole page instead of the visible part (also with `tab screenshot`), and first loads the images that the page would load only while scrolling. A page longer than 32,767 px does not fit in one picture: the command stops with `ok: false` and says so. ⚠️ Writes a PNG file (breaks read-only rule).
+
+The page is given time to settle before the picture is taken. The output has `httpStatus`: with 400 or higher the picture may show an error page or a CAPTCHA. `warning` says when the page was still empty (white picture) or still covered by the cookie box of Google.
 
 ### PDF download
 
@@ -55,6 +57,7 @@ exec node <skill_dir>/scripts/camofox/camofox.mjs tab press <tabId> <key>
 exec node <skill_dir>/scripts/camofox/camofox.mjs tab scroll <tabId> [dir] [px]
 exec node <skill_dir>/scripts/camofox/camofox.mjs tab navigate <tabId> "<url>"
 exec node <skill_dir>/scripts/camofox/camofox.mjs tab evaluate <tabId> "<expression>"
+exec node <skill_dir>/scripts/camofox/camofox.mjs tab screenshot <tabId> [output-path] [--fullpage]
 exec node <skill_dir>/scripts/camofox/camofox.mjs tab close <tabId>
 ```
 
@@ -64,7 +67,7 @@ exec node <skill_dir>/scripts/camofox/camofox.mjs tab close <tabId>
 
 > **HTTP status:** On Camofox 1.15+, `tab open`, `evaluate`, `snapshot` and `readability` also return `httpStatus` and `navigationOk`. A status of 400 or higher does not always mean failure (some sites serve real content with a 403 after a challenge), so check the content too: with such a status `evaluate` and `readability` add `pageChars`, the length of the whole page (a 403, 429 or 503 with a short page is a challenge or a block page).
 
-> **Intermediate pages:** `readability`, `evaluate`, `snapshot`, `screenshot` and `tab open --wait` wait for the real page when the site first shows the Anubis verification (at most 25s) or the cookie page of YouTube/Google (the optional cookies are refused). When the real page does not open, the result has `interstitial` (`anubis` or `google-consent`): the content is not the page you asked for.
+> **Intermediate pages:** `readability`, `evaluate`, `snapshot`, `screenshot` and `tab open --wait` wait for the real page when the site first shows the Anubis verification (at most 25s), the cookie page of YouTube/Google or the cookie box over the Google pages (the optional cookies are refused), or an empty page that loads the real one by script (at most 8s). When the real page does not open, the result has `interstitial` (`anubis` or `google-consent`): the content is not the page you asked for. A page that stays empty, or a Google box that stays open, gives a `warning` instead.
 
 > **Storage:** Camofox persists cookies and localStorage of every visited site and never prunes them; a large file can exhaust the server heap when the session is recreated. `camofox.mjs` therefore resets the stored state automatically every 7 days (only when no session is active; consent banners and anti-bot cookies are regenerated on the next visit). `CAMOFOX_STORAGE_MAX_AGE_DAYS` changes the interval (`0` disables it), `CAMOFOX_STORAGE_MARKER` the marker file (default `~/.cache/browser-search/camofox-storage-reset`).
 

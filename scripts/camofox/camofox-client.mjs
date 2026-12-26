@@ -79,7 +79,8 @@ async function request(method, path, { body, headers: extraHeaders = {}, rawOutp
   if (res.ok && path.startsWith("/tabs/") && method !== "DELETE" && !path.endsWith("/downloads")) markSeen(SERVICE);
   if (res.ok && path === "/tabs" && method === "POST") markSeen(SERVICE);
 
-  if (rawOutput) {
+  // An error is JSON also here: it must not be taken for the file.
+  if (rawOutput && res.ok) {
     return res;
   }
 
@@ -198,8 +199,8 @@ async function wait(tabId, selector) {
   });
 }
 
-async function screenshotRaw(tabId) {
-  return request("GET", `/tabs/${tabId}/screenshot`, { body: { userId: USER_ID }, rawOutput: true });
+async function screenshotRaw(tabId, { fullPage = false } = {}) {
+  return request("GET", `/tabs/${tabId}/screenshot`, { body: { userId: USER_ID, ...(fullPage ? { fullPage: "true" } : {}) }, rawOutput: true });
 }
 
 async function destroySession() {

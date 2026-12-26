@@ -4,6 +4,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { validateUrlWithDns } from '../lib/url-validation.mjs';
+import { passInterstitial } from '../../lib/interstitial.mjs';
 
 export default async ({ page }) => {
   const url = process.argv.find(a => a.startsWith('http')) || 'https://example.com';
@@ -16,6 +17,7 @@ export default async ({ page }) => {
 
   await page.goto(url, { waitUntil: 'networkidle', timeout: 30000 });
   await page.waitForTimeout(1000);
+  await passInterstitial((e) => page.evaluate(e), () => page.waitForTimeout(1000), 25000);
 
   // Secure filename — random UUID instead of predictable timestamp
   const filename = `cloak-shot-${randomUUID()}.png`;
