@@ -5,7 +5,7 @@ import { dirname, join, basename } from "node:path";
 import { tmpdir, homedir } from "node:os";
 import { execSync } from "node:child_process";
 import * as client from "./camofox-client.mjs";
-import { domToText } from "./page-clone.mjs";
+import { withExprError, XML_PAGE_FN } from "./page-clone.mjs";
 import { INCOMPLETE, PAGE_STATUS_EXPR, passInterstitial } from "../lib/interstitial.mjs";
 import { acquireLock, eventSince, lastSeen, lockedByOthers, markEvent } from "../lib/coordination.mjs";
 
@@ -101,7 +101,7 @@ Subcomandi:
   stop                                Ferma browser
   readability <url1> [url2 ...] [--min-chars N]
                                        Estrai articolo da 1+ URL (con --min-chars: se troppo corto, snapshot e testo nella stessa tab)
-  evaluate <url> "<expression>"        Esegui JS su un URL (PDF: document.body.innerText e' il testo di tutte le pagine)
+  evaluate <url> "<expression>"        Esegui JS su un URL (PDF: document.body.innerText e' il testo di tutte le pagine; XML: e' il sorgente)
   snapshot <url>                       Accessibility tree
   screenshot <url> [output-path] [--fullpage]
                                        Screenshot PNG (--fullpage: tutta la pagina, non solo la parte visibile)
@@ -698,6 +698,39 @@ async function readPdfText(tabId, { budgetMs = 20000, firefoxOnly = false } = {}
 }
 
 const NO_PDF_TEXT = "no text in the PDF: it may be a scan";
+const BAD_XML = "the XML of this URL has a syntax error, so Firefox shows only the error";
+
+// Feed, sitemap e altri XML: { text, title }, { malformed: true }, oppure null se la pagina non e' un XML.
+async function readXml(tabId) {
+  try {
+    return (await client.evaluate(tabId, `${XML_PAGE_FN}()`))?.result || null;
+  } catch (err) {
+    client.logStep(`Lettura XML fallita: ${err.message.slice(0, 120)}`);
+    return null;
+  }
+}
+
+// Le eccezioni si raccolgono nella pagina: un 400 e' codice che non si compila, un 500 un valore non restituibile.
+function whyNotRun(status, code) {
+  if (status === 500) return "its value cannot leave the page: return text, numbers, lists or plain objects";
+  const AsyncFunction = (async () => {}).constructor;
+  try { new AsyncFunction(code); } catch (e) { return String(e); }
+  return "return and await work only inside a function: (() => { ...; return value; })() or (async () => { ... })()";
+}
+
+// Espressione di chi chiama: { result } oppure { result: null, exprError }. Il server risponde a ogni errore con
+// un 500 (o 400) senza motivo, uguale a quello di un guasto: se la tab risponde ancora, l'errore e' dell'espressione.
+async function evaluateExpr(tabId, expression) {
+  let result;
+  try {
+    result = (await client.evaluate(tabId, withExprError(expression)))?.result ?? null;
+  } catch (err) {
+    if (![400, 500].includes(err.status) || (await client.evaluate(tabId, "1").catch(() => null))?.result !== 1) throw err;
+    return { result: null, exprError: whyNotRun(err.status, expression) };
+  }
+  if (typeof result?.__bsExprError === "string") return { result: null, exprError: result.__bsExprError.slice(0, 300) };
+  return { result };
+}
 
 async function cmdReadability(urls, { minChars = 0 } = {}) {
   const results = [];
@@ -711,6 +744,7 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
       let snapshotError = null;
       let navInfo = {};
       let pdf = null;
+      let xml = null;
       let pageChars = 0;
       let own = 0;
       let wrongBlock = false;
@@ -725,6 +759,13 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
           return;
         }
         if (pdf) client.logStep(`PDF senza testo leggibile (${pdf.error || "nessun testo"}), passo a Readability`);
+        // Un XML non ha ne' articolo ne' accessibility tree (lo snapshot ci perderebbe 14 s): il contenuto e' il sorgente.
+        xml = await readXml(tabId);
+        if (xml) {
+          client.logStep(xml.malformed ? "XML con errori di sintassi" : `XML: ${xml.text.length} caratteri`);
+          pageChars = xml.text?.length || 0;
+          return;
+        }
         let fuller = null;
         const maxAttempts = 2;
         for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -789,6 +830,8 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
       const item = { url, readability: readabilityResult, snapshot: snapshotResult, ...navInfo };
       if (pdf?.text) item.pdf = pdf;
       else if (pdf) item.pdfError = pdf.error || NO_PDF_TEXT;
+      if (xml?.text) item.xml = xml;
+      else if (xml) item.error = BAD_XML;
       if (renderedText) item.renderedText = renderedText;
       // Con un errore HTTP serve la lunghezza di tutta la pagina: una pagina corta e' il blocco, non il contenuto.
       if (navInfo.httpStatus >= 400 && pageChars) item.pageChars = pageChars;
@@ -796,7 +839,7 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
       if ((wrongBlock || partial) && renderedText) item.partialReadability = true;
       if (snapshotError) item.snapshotError = snapshotError;
       if (readabilityError) item.readabilityError = readabilityError;
-      if (!pdf?.text && !readabilityResult && !snapshotResult && !renderedText) item.error = readabilityError || snapshotError || "nessun contenuto";
+      if (!pdf?.text && !xml && !readabilityResult && !snapshotResult && !renderedText) item.error = readabilityError || snapshotError || "nessun contenuto";
       results.push(item);
     } catch (err) {
       results.push({ url, readability: null, snapshot: null, error: err.message });
@@ -817,15 +860,10 @@ async function cmdEvaluate(url, expression) {
       client.logStep(`PDF: ${pdf.pagesRead}/${pdf.pages} pagine lette, espressione valutata sul testo`);
       item.pdf = { pages: pdf.pages, pagesRead: pdf.pagesRead };
       await client.evaluate(tabId, PDF_TO_PAGE_EXPR);
-      try {
-        item.result = (await client.evaluate(tabId, domToText(expression)))?.result ?? null;
-      } catch (err) {
-        item.exprError = err.message.slice(0, 300);
-      }
-      return item;
+      return Object.assign(item, await evaluateExpr(tabId, expression));
     }
-    const res = await client.evaluate(tabId, domToText(expression));
-    const item = { url, result: res?.result ?? null, ...navStatus(tab) };
+    if ((await readXml(tabId))?.malformed) return { url, result: null, xmlError: BAD_XML, ...navStatus(tab) };
+    const item = { url, ...(await evaluateExpr(tabId, expression)), ...navStatus(tab) };
     if (item.httpStatus >= 400) {
       try { item.pageChars = (await client.pageText(tabId)).text.trim().length; } catch { /* solo un dato in piu' */ }
     }
@@ -977,8 +1015,8 @@ async function cmdTab(sub, args) {
     case "evaluate": {
       if (args.length < 2) usage();
       const [tabId, ...exprParts] = args;
-      const res = await client.evaluate(tabId, domToText(exprParts.join(" ")));
-      ok({ result: res?.result ?? null });
+      await readXml(tabId);
+      ok(await evaluateExpr(tabId, exprParts.join(" ")));
       return;
     }
     case "snapshot": {

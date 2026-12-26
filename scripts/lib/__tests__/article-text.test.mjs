@@ -8,6 +8,7 @@ import { launch } from 'cloakbrowser';
 import { ARTICLE_TEXT_FN, CLEAN_CLONE_EXPR, PAGE_TEXT_EXPR } from '../../camofox/page-clone.mjs';
 
 const readabilityJs = readFileSync(new URL('../../camofox/Readability.js', import.meta.url), 'utf8');
+process.env.CLOAKBROWSER_AUTO_UPDATE ??= 'false'; // no "Update available" notice: from 0.7 on cloakbrowser needs a license key
 const browser = await launch({ headless: true });
 
 try {

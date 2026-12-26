@@ -173,6 +173,77 @@ export function domToText(expr) {
 })()`;
 }
 
+// The same expression, with its error returned as { __bsExprError } instead of thrown: Camofox answers a bare
+// "500 Internal Server Error" to any exception. Code that does not parse stays as given.
+export function withExprError(expr) {
+  const code = domToText(expr);
+  if (code === expr) {
+    // Several statements: the value of the last one is also the value of the try block.
+    try { new Function(expr); } catch { return expr; }
+    return `try {\n${expr}\n} catch (e) { ({ __bsExprError: String(e) }) }`;
+  }
+  return `(() => {
+  const failed = (e) => ({ __bsExprError: String(e) });
+  try {
+    const v = ${code};
+    return v && typeof v.then === 'function' ? v.then((x) => x, failed) : v;
+  } catch (e) { return failed(e); }
+})()`;
+}
+
+// Page function for XML opened as such: feeds (RSS, Atom), sitemaps, SVG. These documents have no <body>, so
+// everything that reads a page fails on them. Returns null when the page is not XML, otherwise { text, title }:
+// text is the source, and from then on document.body.innerText holds it too, while the selectors find the XML
+// elements (item, entry, loc...). It can be called again on the same page.
+// Three cases: Firefox, and Chromium with XML it does not display, have the bare XML document; Chromium shows the
+// others in a viewer that keeps the elements in a hidden box; a feed sent as application/rss+xml or atom+xml is
+// plain text in Chromium, so its elements are added in a hidden box.
+// XML written on one line (or nearly) gets a line break between its tags, so that it can be filtered by line.
+// XML with a syntax error gives { malformed: true }: the browser drops what follows the error. When the caller has
+// the source from elsewhere it passes it as raw.
+export const XML_PAGE_FN = `((raw) => {
+  if (document.__bsXml) return document.__bsXml;
+  const broken = (doc) => doc.getElementsByTagNameNS('*', 'parsererror').length > 0;
+  const inLines = (t) => (t.length / t.split('\\n').length < 1000 ? t
+    : t.split(/(<!\\[CDATA\\[[^]*?\\]\\]>|<!--[^]*?-->)/).map((part, i) => (i % 2 ? part : part.replace(/>\\s*</g, '>\\n<'))).join(''));
+  const viewer = document.getElementById('webkit-xml-viewer-source-xml');
+  const pre = document.contentType === 'text/plain' ? document.querySelector('body > pre:only-child') : null;
+  let top = null;
+  let text = null;
+  if (pre) {
+    const source = pre.textContent.trim();
+    if (!/^<[?!a-z]/i.test(source)) return null;
+    let doc = null;
+    try { doc = new DOMParser().parseFromString(source, 'text/xml'); } catch (e) {}
+    if (!doc || broken(doc)) return null;
+    const box = document.createElement('div');
+    box.hidden = true;
+    box.append(document.importNode(doc.documentElement, true));
+    top = doc.documentElement;
+    text = inLines(pre.textContent);
+    if (text !== pre.textContent) pre.textContent = text;
+    document.body.append(box);
+  } else {
+    if (!viewer && (document.body || !/[\\/+]xml$/.test(document.contentType))) return null;
+    if (!viewer && broken(document)) {
+      if (typeof raw !== 'string') return { malformed: true };
+      text = raw;
+    }
+    const root = viewer || document;
+    top = viewer ? viewer.firstElementChild : document.documentElement;
+    if (text === null) text = [...root.childNodes].map((n) => new XMLSerializer().serializeToString(n)).join('\\n').trim();
+    text = inLines(text);
+    const html = (tag) => document.createElementNS('http://www.w3.org/1999/xhtml', tag);
+    const body = html('body');
+    body.append(html('pre'));
+    body.firstChild.textContent = text;
+    Object.defineProperty(document, 'body', { configurable: true, value: body });
+  }
+  const child = (el, name) => [...(el?.children || [])].find((c) => c.localName === name);
+  const title = child(top, 'title') || child(child(top, 'channel'), 'title');
+  return (document.__bsXml = { text, title: title ? title.textContent.trim() : '' });
+})`;
+
 // The text of the article found by Readability (its element, not its textContent, which keeps the layout of
 // the HTML source: thousands of spaces and empty lines, and words of different blocks stuck together).
 // Returns { text, own }. own is how much of it says something: text outside links that is visible on the page
