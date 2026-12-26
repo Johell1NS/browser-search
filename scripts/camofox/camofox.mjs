@@ -101,7 +101,7 @@ Subcomandi:
   stop                                Ferma browser
   readability <url1> [url2 ...] [--min-chars N]
                                        Estrai articolo da 1+ URL (con --min-chars: se troppo corto, snapshot e testo nella stessa tab)
-  evaluate <url> "<expression>"        Esegui JS su un URL
+  evaluate <url> "<expression>"        Esegui JS su un URL (PDF: document.body.innerText e' il testo di tutte le pagine)
   snapshot <url>                       Accessibility tree
   screenshot <url> [output-path]       Screenshot PNG
   pdf <url> [output-path]              Salva il PDF aperto nel browser (file completo, richiede Camofox >= 1.16)
@@ -632,8 +632,10 @@ async function cmdStop() {
 // con wrappedJSObject, e il lavoro asincrono gira li' dentro (le Promise della pagina non si
 // possono attendere da qui). Restituisce null se la pagina non e' un PDF.
 // Budget sotto i 30 s di default dell'evaluate su Camofox: oltre, si restituiscono le pagine lette.
-const PDF_TEXT_EXPR = `(async () => {
+// firefoxOnly: solo il visualizzatore di Firefox, non quello che un sito mette dentro una sua pagina.
+const pdfTextExpr = (budgetMs, firefoxOnly) => `(async () => {
   const w = window.wrappedJSObject;
+  if (${firefoxOnly} && document.contentType !== 'application/pdf') return null;
   if (!w || typeof w.PDFViewerApplication !== 'object' || !w.PDFViewerApplication) return null;
   w.__bsPdf = null;
   w.eval(\`(async () => {
@@ -644,7 +646,7 @@ const PDF_TEXT_EXPR = `(async () => {
     if (!doc) { window.__bsPdf = JSON.stringify({ error: 'PDF not loaded (it may be password-protected)' }); return; }
     const pages = [];
     let i = 1;
-    for (; i <= doc.numPages && Date.now() - t0 < 20000; i++) {
+    for (; i <= doc.numPages && Date.now() - t0 < ${budgetMs}; i++) {
       const tc = await (await doc.getPage(i)).getTextContent();
       pages.push(tc.items.map((it) => it.str + (it.hasEOL ? '\\\\n' : '')).join('').replace(/[ \\\\t]+\\\\n/g, '\\\\n').trim());
     }
@@ -653,13 +655,24 @@ const PDF_TEXT_EXPR = `(async () => {
     window.__bsPdf = JSON.stringify({ pages: doc.numPages, pagesRead: i - 1, title, text: pages.join('\\\\n\\\\n') });
   })().catch((e) => { window.__bsPdf = JSON.stringify({ error: String(e) }); })\`);
   const t0 = Date.now();
-  while (!w.__bsPdf && Date.now() - t0 < 24000) await new Promise((r) => setTimeout(r, 200));
+  while (!w.__bsPdf && Date.now() - t0 < ${budgetMs + 4000}) await new Promise((r) => setTimeout(r, 200));
   return w.__bsPdf ? String(w.__bsPdf) : JSON.stringify({ error: 'PDF text extraction timed out' });
 })()`;
 
-async function readPdfText(tabId) {
+// Il testo appena letto prende il posto del visualizzatore nella pagina, come un file di testo aperto nel
+// browser: un'espressione trova cosi' tutto il documento in document.body.innerText, non le pagine disegnate.
+const PDF_TO_PAGE_EXPR = `(() => {
+  const pdf = JSON.parse(String(window.wrappedJSObject.__bsPdf));
+  const pre = document.createElement('pre');
+  pre.textContent = pdf.text;
+  document.body.replaceChildren(pre);
+  document.title = pdf.title || '';
+  return true;
+})()`;
+
+async function readPdfText(tabId, { budgetMs = 20000, firefoxOnly = false } = {}) {
   try {
-    const res = await client.evaluate(tabId, PDF_TEXT_EXPR);
+    const res = await client.evaluate(tabId, pdfTextExpr(budgetMs, firefoxOnly));
     if (!res?.result) return null;
     const pdf = JSON.parse(res.result);
     // Un PDF scansionato ha pagine senza testo: restano solo i separatori.
@@ -670,6 +683,8 @@ async function readPdfText(tabId) {
     return null;
   }
 }
+
+const NO_PDF_TEXT = "no text in the PDF: it may be a scan";
 
 async function cmdReadability(urls, { minChars = 0 } = {}) {
   const results = [];
@@ -760,7 +775,7 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
 
       const item = { url, readability: readabilityResult, snapshot: snapshotResult, ...navInfo };
       if (pdf?.text) item.pdf = pdf;
-      else if (pdf) item.pdfError = pdf.error || "nessun testo nel PDF (forse e' una scansione)";
+      else if (pdf) item.pdfError = pdf.error || NO_PDF_TEXT;
       if (renderedText) item.renderedText = renderedText;
       // Con un errore HTTP serve la lunghezza di tutta la pagina: una pagina corta e' il blocco, non il contenuto.
       if (navInfo.httpStatus >= 400 && pageChars) item.pageChars = pageChars;
@@ -780,6 +795,22 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
 async function cmdEvaluate(url, expression) {
   await ensureBrowser();
   const item = await withRecoverableTab(url, async (tabId, tab) => {
+    // Prima della scadenza interna servono 4 s di margine della lettura e 2 s per l'espressione.
+    const left = deadlineMs > 0 ? deadlineMs - process.uptime() * 1000 - 6000 : Infinity;
+    const pdf = await readPdfText(tabId, { budgetMs: Math.round(Math.max(2000, Math.min(20000, left))), firefoxOnly: true });
+    if (pdf) {
+      const item = { url, result: null, ...navStatus(tab) };
+      if (!pdf.text) return { ...item, pdfError: pdf.error || NO_PDF_TEXT };
+      client.logStep(`PDF: ${pdf.pagesRead}/${pdf.pages} pagine lette, espressione valutata sul testo`);
+      item.pdf = { pages: pdf.pages, pagesRead: pdf.pagesRead };
+      await client.evaluate(tabId, PDF_TO_PAGE_EXPR);
+      try {
+        item.result = (await client.evaluate(tabId, domToText(expression)))?.result ?? null;
+      } catch (err) {
+        item.exprError = err.message.slice(0, 300);
+      }
+      return item;
+    }
     const res = await client.evaluate(tabId, domToText(expression));
     const item = { url, result: res?.result ?? null, ...navStatus(tab) };
     if (item.httpStatus >= 400) {

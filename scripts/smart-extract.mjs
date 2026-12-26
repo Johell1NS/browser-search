@@ -46,7 +46,8 @@ OPTIONS:
 
 BEHAVIOR:
   - Every URL goes through Camofox (readability → rendered text → snapshot, one page load).
-    A PDF is read from the browser's PDF viewer, every page (source "camofox-pdf").
+    A PDF is read from the browser's PDF viewer, every page (source "camofox-pdf"). With --expr the
+    page holds only that text: use document.body.innerText, a PDF has no elements to select.
   - Every URL that fails is retried automatically with CloakBrowser, all in one browser.
     HTTP 403, 429 or 503 with a short page is a failure too: it is a challenge or a block page.
     The Anubis verification and the cookie page of YouTube/Google are passed (cookies refused) before reading.
@@ -125,6 +126,9 @@ function isEmptyList(v) {
 }
 
 const EMPTY_LIST_WARNING = 'the expression returned an empty list (0 elements): normal if the page or API has no results; if you expected some, check the selector, or the elements may need a login or a consent click';
+
+// A PDF has no page elements: with --expr the page holds only the text of the document.
+const PDF_EXPR_HINT = 'this URL is a PDF: the expression sees only its text (document.body.innerText, all pages), there are no elements or links to select';
 
 function smartStringify(v) {
   if (v == null) return null;
@@ -314,6 +318,10 @@ function httpWarning(status) {
   return `HTTP ${status}: the content may be an error page or a challenge`;
 }
 
+function pdfInfo({ pages, pagesRead }) {
+  return { pages, pagesRead, ...(pagesRead < pages ? { warning: `only the first ${pagesRead} of ${pages} pages were read (time limit)` } : {}) };
+}
+
 function finish(url, steps, start, ctx, fields) {
   const r = { url, ...fields, steps, elapsedMs: Date.now() - start };
   if (ctx.httpStatus !== null) {
@@ -350,6 +358,21 @@ async function camofoxExpr(url, opts, ctx, steps, start) {
 
   const s1 = await run(CAMOFOX, ['evaluate', url, opts.expr], { timeout: t, env: CHILD_ENV });
   const v1 = httpStatusOf(s1.data); if (v1 !== null) ctx.httpStatus = v1;
+  // PDF: the expression ran on the text of the whole document. A second try would give the same result, and
+  // CloakBrowser cannot read a PDF.
+  if (s1.data?.pdf || s1.data?.pdfError) {
+    const v = s1.data.result;
+    const pdf = s1.data.pdf && pdfInfo(s1.data.pdf);
+    const reason = s1.data.pdfError ? `PDF without readable text (${s1.data.pdfError})`
+      : s1.data.exprError ? `expression failed; ${PDF_EXPR_HINT}`
+      : isEmptyResult(v) && !isEmptyList(v) ? `expression returned nothing; ${PDF_EXPR_HINT}` : null;
+    steps.push({ tool: 'camofox-evaluate', ok: !reason, reason, elapsedMs: s1.elapsedMs });
+    const content = reason ? null : smartStringify(v);
+    return finish(url, steps, start, ctx, {
+      ok: !reason, content, chars: content?.length || 0, source: 'camofox-evaluate', ...(pdf ? { pdf } : {}),
+      ...(reason ? { reason } : isEmptyList(v) ? { warning: `the expression returned an empty list (0 elements); ${PDF_EXPR_HINT}` } : {}),
+    });
+  }
   const block1 = interstitialReason(s1.data?.interstitial) || blockReason(v1, s1.data?.pageChars);
   if (block1) return blockedPage('camofox-evaluate', s1, block1);
   let str = tryResult('camofox-evaluate', s1);
@@ -414,7 +437,7 @@ async function camofoxRead(url, opts, ctx, steps, start) {
   if (item?.pdf?.text) {
     candidates.push({
       source: 'camofox-pdf', content: item.pdf.text, title: item.pdf.title || '',
-      pdf: { pages: item.pdf.pages, pagesRead: item.pdf.pagesRead },
+      pdf: pdfInfo(item.pdf),
     });
   }
   if (item?.readability?.text) candidates.push({ source: 'camofox-readability', content: item.readability.text, title: item.readability.title || '' });
@@ -446,10 +469,7 @@ async function camofoxRead(url, opts, ctx, steps, start) {
     const poor = (c.pdf ? null : block) || isPoorContent(c.content, opts.minChars, url);
     if (!poor) {
       const r = finish(url, steps, start, ctx, { ok: true, content: c.content, chars: c.content.length, title, ...meta, source: c.source });
-      if (c.pdf) {
-        r.pdf = c.pdf;
-        if (c.pdf.pagesRead < c.pdf.pages) r.pdf.warning = `only the first ${c.pdf.pagesRead} of ${c.pdf.pages} pages were read (time limit)`;
-      }
+      if (c.pdf) r.pdf = c.pdf;
       return r;
     }
     reason = poor;
@@ -560,7 +580,8 @@ async function processCloak(urls, opts) {
         : isEmptyList(it.content) && (it.httpStatus >= 400 || (it.challenge && !it.challengeResolved)) ? 'empty list on an error or challenge page' : null)
       // A downloaded text file is read whole: a short one is just a short file.
       : isPoorContent(it.content, it.download ? 1 : opts.minChars, url));
-    if (poor && it.pdf) {
+    // With --expr any result would come from Chromium's viewer, not from the document.
+    if (it.pdf && (poor || opts.expr)) {
       poor = 'PDF: CloakBrowser (Chromium) cannot read the text of a PDF; read it without --fallback, Camofox reads the whole document';
     }
     step.ok = !poor;
