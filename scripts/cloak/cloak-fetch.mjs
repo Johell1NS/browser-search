@@ -10,7 +10,8 @@ import { INCOMPLETE, passInterstitial } from '../lib/interstitial.mjs';
 import { validateUrlWithDns } from './lib/url-validation.mjs';
 import { RateLimiter } from './lib/rate-limiter.mjs';
 import { acquireSession } from './lib/session.mjs';
-import { CLEAN_CLONE_EXPR, PAGE_TEXT_EXPR, FULLER_TEXT_FN, ARTICLE_TEXT_FN, XML_PAGE_FN, domToText } from '../camofox/page-clone.mjs';
+import { splitEquals, unknownOption, wholeNumber } from '../lib/args.mjs';
+import { ADD_PANELS_FN, ARTICLE_TEXT_FN, CLEAN_CLONE_EXPR, EMBEDDED_TEXT_EXPR, FULLER_TEXT_FN, MAIN_MIN_CHARS, MAIN_TEXT_EXPR, MAIN_WAIT_MS, ONLY_MENU_CHARS, PAGE_KIND_EXPR, PAGE_TEXT_EXPR, XML_PAGE_FN, domToText } from '../camofox/page-clone.mjs';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -125,9 +126,15 @@ const STR_OPTS = {
 const NUM_OPTS = { '--timeout': 'timeout', '--retry': 'retry', '--wait': 'wait', '--max-chars': 'maxChars', '--concurrency': 'concurrency' };
 const VALUE_FLAGS = new Set([...Object.keys(STR_OPTS), ...Object.keys(NUM_OPTS), '--format', '--expr']);
 const FORMATS = ['text', 'readability', 'markdown', 'html'];
+const SWITCHES = ['--scroll', '--geoip', '--webrtc-auto', '--humanize', '--no-humanize', '--session', '--version', '--help', '--verbose', '--no-rate-limit', '--unsafe'];
+
+function argError(error) {
+  process.stderr.write(JSON.stringify({ error }) + '\n');
+  process.exit(1);
+}
 
 function parseArgs() {
-  const args = process.argv.slice(2);
+  const args = splitEquals(process.argv.slice(2));
   if (args.includes('--help')) { help(); process.exit(0); }
   if (args.includes('--version')) { process.stderr.write(JSON.stringify({ tool: 'cloak-fetch', version: VERSION }) + '\n'); process.exit(0); }
 
@@ -166,24 +173,27 @@ function parseArgs() {
     if (i >= 0) opts[key] = args[i + 1];
   }
   for (const [flag, key] of Object.entries(NUM_OPTS)) {
-    const i = idx(flag);
-    if (i >= 0) {
-      const v = parseInt(args[i + 1], 10);
-      if (Number.isFinite(v) && v >= 0) opts[key] = v;
-    }
+    if (!has(flag)) continue;
+    const { value, error } = wholeNumber(flag, args[args.indexOf(flag) + 1], /timeout|wait/.test(flag) ? 'milliseconds' : '');
+    if (error) argError(error);
+    opts[key] = value;
   }
   const ei = idx('--expr');
   opts.expr = ei >= 0 ? args[ei + 1] : null;
   const fi = idx('--format');
   if (fi >= 0) {
     const v = args[fi + 1];
-    if (FORMATS.includes(v)) opts.format = v;
+    if (!FORMATS.includes(v)) argError(`--format is one of ${FORMATS.join(', ')}, not "${v}"`);
+    opts.format = v;
   }
 
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (VALUE_FLAGS.has(a)) { i++; continue; }
-    if (a.startsWith('--')) continue;
+    if (a.startsWith('--')) {
+      if (!SWITCHES.includes(a)) argError(unknownOption(a, [...VALUE_FLAGS, ...SWITCHES]));
+      continue;
+    }
     opts.urls.push(a);
   }
   opts.concurrency = Math.max(1, opts.concurrency);
@@ -232,19 +242,43 @@ async function waitForSettle(page, maxMs) {
   }
 }
 
-// Some pages (YouTube) stay still for a moment with nearly no text, or with the consent box alone, before
-// showing the rest. Waits up to maxMs for the text of the page, banners excluded. A page with its text
-// returns at once, and so do text files and JSON, which can really be short.
+// Some pages stay still for a moment with nearly no text, with the consent box alone (YouTube) or with their menus,
+// before showing the rest. Waits up to maxMs for the text of the page, menus and banners excluded. A page with its text
+// returns at once, and so does one that cannot change (no scripts). Returns the characters shown apart from the menus.
 async function waitForPageText(page, maxMs) {
   const deadline = Date.now() + maxMs;
   let waited = false;
+  let chars = null;
   while (Date.now() < deadline) {
-    const r = await page.evaluate(`document.contentType === 'text/html' ? ${PAGE_TEXT_EXPR} : null`).catch(() => undefined);
-    if (r === null || r?.text.trim().length >= PARTIAL_MIN_CHARS) break;
+    const main = await page.evaluate(MAIN_TEXT_EXPR).catch(() => undefined);
+    if (main === null) break;
+    if (main) {
+      chars = main.chars;
+      if (chars >= MAIN_MIN_CHARS || !main.grows) break;
+    }
     waited = true;
     await sleep(300);
   }
   if (waited) await waitForSettle(page, 1000);
+  return chars;
+}
+
+// Text of the frames of other sites, which the page cannot read: only of the ones big enough to be the content, and not of
+// consent boxes, captchas and advertising.
+async function otherFramesText(page) {
+  const parts = [];
+  for (const frame of page.frames().slice(1, 15)) {
+    if (/consent|cookie|privacy|cmp|captcha|turnstile|challenge|doubleclick|googlesyndication|adservice/i.test(frame.url())) continue;
+    const text = await withTimeout(frame.evaluate(() => {
+      let own = false;
+      try { own = !!window.parent.document; } catch {}
+      if (own || innerWidth * innerHeight < 20000) return '';
+      const t = (document.body?.innerText || '').trim();
+      return /cookie|consent|privacy/i.test(t.slice(0, 300)) && t.length <= 6000 && document.querySelector('button, [role="button"], input') ? '' : t;
+    }), 3000, 'frame').catch(() => '');
+    if (text) parts.push(text);
+  }
+  return parts.join('\n\n');
 }
 
 // Markdown through markitdown (Python). The HTML goes on stdin: execFile has no "input" option,
@@ -285,8 +319,8 @@ async function extractReadability(page) {
   const expr =
     "try { if (window.trustedTypes && !trustedTypes.defaultPolicy) trustedTypes.createPolicy('default', { createHTML: (s) => s }); } catch (e) {}\n" +
     js +
-    `;(() => { const a = new Readability(${CLEAN_CLONE_EXPR}, { serializer: (el) => el }).parse(); const t = a && a.content ? ${ARTICLE_TEXT_FN}(a.content) : null;` +
-    ' return t && t.text ? { title: a.title || null, text: t.text, own: t.own, fuller: ' + `${FULLER_TEXT_FN}(a.textContent)` + ', publishedTime: a.publishedTime || null, byline: a.byline || null } : null; })()';
+    `;(() => { const a = new Readability(${CLEAN_CLONE_EXPR}, { serializer: (el) => el }).parse(); const t = a && a.content ? ${ARTICLE_TEXT_FN}(a.content) : null; const add = ${ADD_PANELS_FN}; const fuller = t && t.text ? ${FULLER_TEXT_FN}(a.textContent) : null; if (fuller) fuller.text = add(fuller.text);` +
+    ' return t && t.text ? { title: a.title || null, text: fuller ? t.text : add(t.text), own: t.own, fuller, publishedTime: a.publishedTime || null, byline: a.byline || null } : null; })()';
   try { return await page.evaluate(expr); } catch { return null; }
 }
 
@@ -298,6 +332,9 @@ async function evalExpr(page, expr) {
   if (typeof v === 'number' || typeof v === 'boolean') return String(v);
   try { return JSON.stringify(v); } catch { return String(v); }
 }
+
+// A block or challenge page is shorter than this.
+const SHORT_PAGE_CHARS = 3000;
 
 // Text a page must already show for a navigation timeout to be read as a partial load.
 const PARTIAL_MIN_CHARS = 200;
@@ -413,7 +450,12 @@ async function fetchInContext(context, url, opts, existingPage = null) {
     } finally {
       page.off('response', onResponse);
     }
-    if (!partialLoad) await page.waitForLoadState('networkidle', { timeout: Math.min(5000, opts.timeout) }).catch(() => {});
+    // An image, a video or a sound has no text to wait for, a text file is complete as soon as it opens.
+    const kind = await page.evaluate(PAGE_KIND_EXPR).catch(() => null);
+    if (kind?.media) {
+      return { url: page.url(), title: '', content: '', format: opts.format, httpStatus: navResponse?.status?.() ?? null, media: kind.media, chars: 0, challenge: null, retries: 0, elapsedMs: Date.now() - start };
+    }
+    if (!partialLoad && !kind?.text) await page.waitForLoadState('networkidle', { timeout: Math.min(5000, opts.timeout) }).catch(() => {});
 
     const challenge = await waitForChallenge(page, 20000, navResponse);
 
@@ -424,7 +466,8 @@ async function fetchInContext(context, url, opts, existingPage = null) {
     if (passed) process.stderr.write(JSON.stringify({ interstitial: passed.type, passed: passed.passed }) + '\n');
 
     // An error page is short and stays so.
-    if (passed?.passed || !(navResponse?.status?.() >= 400)) await waitForPageText(page, 4000);
+    let mainChars = null;
+    if (!kind?.text && (passed?.passed || !(navResponse?.status?.() >= 400))) mainChars = await waitForPageText(page, MAIN_WAIT_MS);
 
     if (opts.scroll) {
       let prev = 0;
@@ -456,12 +499,15 @@ async function fetchInContext(context, url, opts, existingPage = null) {
     } else if (format === 'markdown') {
       content = await runMarkitdown(await page.content());
       if (content === null) { content = await pageText(page); format = 'text'; }
+    } else if (format === 'readability' && kind?.text) {
+      content = await pageText(page);
+      format = 'text';
     } else if (format === 'readability') {
       const art = await extractReadability(page);
       // Page metadata (meta tags, JSON-LD): kept even when the plain text is used instead.
       if (art?.publishedTime) meta.publishedTime = art.publishedTime;
       if (art?.byline) meta.byline = art.byline;
-      const text = await page.evaluate(PAGE_TEXT_EXPR).then((r) => r.text).catch(() => '');
+      const text = await page.evaluate(`${ADD_PANELS_FN}(${PAGE_TEXT_EXPR}.text)`).catch(() => '');
       // Readability that kept less than 1000 useful characters (no links, no hidden text) and less than a
       // third of the page usually picked the wrong block.
       const size = (t) => t.replace(/\s+/g, ' ').trim().length;
@@ -473,6 +519,14 @@ async function fetchInContext(context, url, opts, existingPage = null) {
         content = text;
         format = 'text';
       }
+      // Little text in the page itself: the content can be in web components or in frames.
+      if (content.trim().length < MAIN_MIN_CHARS) {
+        const embedded = [await page.evaluate(EMBEDDED_TEXT_EXPR).catch(() => ''), await otherFramesText(page)].filter(Boolean).join('\n\n');
+        if (embedded) {
+          content = [text.trim(), embedded].filter(Boolean).join('\n\n');
+          format = 'text';
+        }
+      }
     } else {
       content = await pageText(page);
     }
@@ -481,8 +535,8 @@ async function fetchInContext(context, url, opts, existingPage = null) {
     // After an intermediate page the first response says nothing about the page that was read.
     const firstStatus = navResponse?.status?.() ?? null;
     const httpStatus = !passed?.passed ? firstStatus : passed.httpStatus ?? (INCOMPLETE[passed.type] ? firstStatus : null);
-    // With an HTTP error the length of the whole page tells a block page (short) from real content.
-    const pageChars = httpStatus >= 400 ? (await withTimeout(pageText(page), 5000, 'text').catch(() => '')).trim().length : null;
+    // With an HTTP error, or an expression, the length of the whole page tells a block page (short) from real content.
+    const whole = httpStatus >= 400 || opts.expr ? (await withTimeout(pageText(page), 5000, 'text').catch(() => '')).trim() : null;
 
     return {
       url: finalUrl,
@@ -490,7 +544,10 @@ async function fetchInContext(context, url, opts, existingPage = null) {
       content: truncate(content, opts.maxChars),
       format,
       httpStatus,
-      ...(pageChars !== null ? { pageChars } : {}),
+      ...(whole !== null ? { pageChars: whole.length } : {}),
+      ...(opts.expr && whole.length < SHORT_PAGE_CHARS ? { shortPage: whole } : {}),
+      ...(kind?.text ? { textFile: true } : {}),
+      ...(mainChars !== null && mainChars < ONLY_MENU_CHARS ? { onlyMenu: mainChars } : {}),
       // Chromium shows a PDF in a plugin the page text cannot reach: the caller can say so.
       ...(/application\/pdf/i.test(navResponse?.headers?.()?.['content-type'] || '') ? { pdf: true } : {}),
       chars: (content || '').length,
@@ -598,7 +655,9 @@ async function main() {
   process.on('SIGINT', onSignal);
 
   const errorObj = (err) => {
-    const o = { error: err?.message || String(err) };
+    // Playwright adds its log, with terminal colors, after the first line.
+    const message = String(err?.message || err).split('\n')[0].replace(/\x1b\[[\d;]*m/g, '');
+    const o = { error: /ERR_INVALID_AUTH_CREDENTIALS/.test(message) ? 'the site asks for a user name and password (HTTP authentication)' : message };
     if (opts.verbose) o.stack = err?.stack;
     return o;
   };

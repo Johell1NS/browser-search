@@ -1,8 +1,11 @@
 {
   "name": "browser-search",
-  "version": "3.3.22",
+  "version": "3.4.0",
   "description": "Multi-tier web search & browser automation for AI agents. SearXNG + Camofox + CloakBrowser.",
   "private": false,
+  "scripts": {
+    "test": "node scripts/run-tests.mjs"
+  },
   "dependencies": {
     "cloakbrowser": "^0.6.3",
     "mmdb-lib": "^3.0.3",

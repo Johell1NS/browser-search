@@ -40,6 +40,10 @@ assert.equal(text('- button "Time" [e5]: 0:00 / 0:22\n- paragraph: one - two [no
 // Text that comes from the iframes is measured apart.
 assert.deepEqual(snapshotToText('- paragraph: Outside\n- iframe "frame-name":\n  - paragraph: Inside'), { text: 'Outside\nInside', iframeChars: 6 });
 
+// An iframe with a consent box is left out, one with a text on privacy is not.
+assert.deepEqual(snapshotToText('- paragraph: Outside\n- iframe:\n  - paragraph: We use cookies\n  - button "Accept" [e1]'), { text: 'Outside', iframeChars: 0 });
+assert.equal(text('- paragraph: Outside\n- iframe:\n  - paragraph: Our privacy policy'), 'Outside\nOur privacy policy');
+
 // Icons alone are not text.
 assert.equal(text('- link "\uE80C" [e1]:\n  - /url: /\n- paragraph: Text'), 'Text');
 

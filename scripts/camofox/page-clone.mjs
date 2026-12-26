@@ -70,6 +70,62 @@ export const PAGE_TEXT_EXPR = `((r) => {
   return r;
 })(${TEXT_OF_FN}(document.body))`;
 
+// What the page holds when it is not a page: { media: 'image/png' } for an image, a video or a sound (there is no text to
+// read), { text: true } for a text file (JSON, CSV, plain text), which can really be short. JSON is often sent as HTML.
+export const PAGE_KIND_EXPR = `(() => {
+  const type = document.contentType || '';
+  if (/^(image|video|audio)\\/(?!svg)/.test(type)) return { media: type };
+  if (!/html|xml|pdf/.test(type)) return { text: true };
+  const body = document.body;
+  if (!body || body.localName !== 'body' || body.querySelector(':not(pre):not(style)')) return null;
+  const t = body.textContent.trim();
+  try { return /^[[{]/.test(t) && t.length < 5e6 && JSON.parse(t) ? { text: true } : null; } catch (e) { return null; }
+})()`;
+
+// The text that document.body.innerText does not see: web components (open shadow roots) and the documents of the
+// frames of the same site. Frames that are not visible, or that hold a consent box, are left out.
+export const EMBEDDED_TEXT_EXPR = `(() => {
+  const parts = [];
+  // innerText of an element that is not shown gives also its hidden text.
+  const shown = (el) => (el.checkVisibility ? el.checkVisibility({ visibilityProperty: true }) : el.getClientRects().length > 0);
+  const visit = (root, depth) => {
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) {
+        for (const c of el.shadowRoot.children) if (!/^(STYLE|SCRIPT|TEMPLATE|LINK|SLOT)$/.test(c.tagName) && shown(c) && c.innerText) parts.push(c.innerText.trim());
+        visit(el.shadowRoot, depth);
+      }
+      if (/^I?FRAME$/.test(el.tagName) && depth < 3) {
+        let doc = null;
+        try { doc = el.contentDocument; } catch (e) {}
+        const box = el.getBoundingClientRect();
+        if (!doc?.body || box.width * box.height < 20000) continue;
+        const text = (doc.body.innerText || '').trim();
+        if (/cookie|consent|privacy/i.test(text.slice(0, 300)) && text.length <= 6000 && doc.querySelector('button, [role="button"], input')) continue;
+        if (text) parts.push(text);
+        visit(doc, depth + 1);
+      }
+    }
+  };
+  try { visit(document, 0); } catch (e) {}
+  return parts.filter(Boolean).join('\\n\\n');
+})()`;
+
+// How much text the page shows apart from its menus, header, footer and banners, and whether more can still come
+// (grows: it has scripts, or it is about to open another page). A page that draws its content by script shows for some
+// seconds only its menu, which is long enough to look like the content.
+export const MAIN_TEXT_EXPR = `(() => {
+  if (!/html/.test(document.contentType)) return null;
+  const parts = [...document.querySelectorAll('nav, header, footer, [role="navigation"], [role="banner"], [role="contentinfo"]')]
+    .filter((el) => !el.closest('main, article, [role="main"]') && !el.querySelector('main, article, [role="main"]') && !el.parentElement?.closest('nav, header, footer'));
+  const text = ${TEXT_OF_FN}(document.body, [...${FIND_BANNERS}, ...parts.map((el) => ({ el }))]).text;
+  const chars = (text + ${EMBEDDED_TEXT_EXPR}).replace(/\\s+/g, ' ').trim().length;
+  return { chars, grows: document.scripts.length > 0 || !!document.querySelector('meta[http-equiv="refresh" i]') };
+})()`;
+// Under this the page is still waited for; under the second one its content is nothing but a menu.
+export const MAIN_MIN_CHARS = 300;
+export const ONLY_MENU_CHARS = 100;
+export const MAIN_WAIT_MS = 7000;
+
 // Readability keeps the block with the highest score and drops the ones beside it: sections of a manual, parts
 // of an article split by ads, code samples. Nothing in its result says so. This function takes the text it
 // returned and looks for the paragraphs of the page that are missing from it. When they matter it returns the
@@ -153,20 +209,33 @@ export const FULLER_TEXT_FN = `((article) => {
   } catch (e) { return null; }
 })`;
 
-// A user expression (--expr) wrapped so that DOM elements come back as their text, alone or in a list:
-// a DOM node cannot leave the page (Camofox returns "ref: <Node>" for it). Code that is not a single
+// A user expression (--expr) wrapped so that DOM elements come back as their text, wherever they are in the
+// value (alone, in a list, in an object): a DOM node cannot leave the page ("ref: <Node>" comes out instead), and
+// neither can a Set or a Map ("{}"), returned as a list and as an object. Code that is not a single
 // expression (statements, top-level await, a syntax error) is returned as given. It is only parsed here,
 // never run.
 export function domToText(expr) {
   const code = String(expr).replace(/[;\s]+$/, '');
   try { new Function(`return (${code}\n)`); } catch { return expr; }
   return `(() => {
-  const text = (n) => (n && n.nodeType === 1 ? (n.innerText || n.textContent || '').trim() : n);
+  const seen = new Map();
   const convert = (v) => {
     if (!v || typeof v !== 'object') return v;
-    if (v.nodeType === 1) return text(v);
-    if (Array.isArray(v) || /NodeList|HTMLCollection/.test(Object.prototype.toString.call(v))) return Array.from(v, text);
-    return v;
+    if (v.nodeType === 1) return (v.innerText || v.textContent || '').trim();
+    if (v.nodeType === 2 || v.nodeType === 3) return v.nodeValue;
+    if (seen.has(v)) return seen.get(v);
+    const kind = Object.prototype.toString.call(v).slice(8, -1);
+    if (/^(Array|Set|NodeList|HTMLCollection|RadioNodeList|HTMLOptionsCollection)$/.test(kind)) {
+      const list = [];
+      seen.set(v, list);
+      for (const x of Array.from(v)) list.push(convert(x));
+      return list;
+    }
+    if (kind !== 'Map' && (kind !== 'Object' || typeof v.toJSON === 'function')) return v;
+    const copy = {};
+    seen.set(v, copy);
+    for (const [k, x] of kind === 'Map' ? Array.from(v) : Object.entries(v)) copy[convert(k)] = convert(x);
+    return copy;
   };
   const v = (${code}\n);
   return v && typeof v.then === 'function' ? v.then(convert) : convert(v);
@@ -316,4 +385,34 @@ export const ARTICLE_TEXT_FN = `((root) => {
   const text = out.join('').replace(/[ \\t\\x01-\\x03]+/g, (m) => (/\\x02|\\x03[^\\x03]*\\x03/.test(m) ? '\\n\\n' : /[\\x01\\x03]/.test(m) ? '\\n' : m.includes('\\t') ? '\\t' : ' ')).trim()
     .replace(/\\0(\\d+)\\0/g, (m, i) => code[i]);
   return { text, own };
+})`;
+
+// Adds to a text the closed tabs and panels of the page (specifications, warranty...) that are not in it. The browser does
+// not show them and Readability drops them, but they are content. Only elements that say what they are (role="tabpanel" or
+// their name), closed by themselves and not inside a dialog, a menu or another hidden box, and made of text, not links.
+export const ADD_PANELS_FN = `((read) => {
+  try {
+    const flat = (t) => (t || '').replace(/\\s+/g, '');
+    const visible = (el) => (el.checkVisibility ? el.checkVisibility({ visibilityProperty: true }) : el.getClientRects().length > 0);
+    const words = (el) => (el.id + ' ' + (el.getAttribute('class') || '')).replace(/([a-z])([A-Z])/g, '$1-$2');
+    const panel = /(^|[-_ ])(tabs?|tabpanels?|panels?|panes?|accordions?|collaps(e|ed|ible))([-_ ]|$)/i;
+    const other = /modal|popup|overlay|dialog|drawer|offcanvas|menu|navbar|sidenav|search|login|cart|cookie|consent|share|social|comment|newsletter|tooltip|filter/i;
+    const have = flat(read);
+    const done = [];
+    const out = [];
+    for (const el of document.body.querySelectorAll('[role="tabpanel"], [id*="tab" i], [class*="tab" i], [id*="pane" i], [class*="pane" i], [class*="accordion" i], [class*="collaps" i]')) {
+      if (done.some((d) => d.contains(el)) || visible(el) || !el.parentElement || !visible(el.parentElement)) continue;
+      const name = words(el);
+      if (other.test(name) || (el.getAttribute('role') !== 'tabpanel' && !panel.test(name))) continue;
+      if (el.closest('nav, aside, footer, header, dialog, form, template, [role="navigation"], [role="complementary"], [role="dialog"], [role="menu"], [aria-modal="true"]')) continue;
+      const { text } = ${ARTICLE_TEXT_FN}(el);
+      const links = [...el.querySelectorAll('a')].reduce((n, a) => n + flat(a.textContent).length, 0);
+      const size = flat(text).length;
+      const lost = text.split('\\n').map(flat).filter((l) => l && !have.includes(l)).join('').length;
+      if (size < 100 || links * 2 > size || lost * 2 < size) continue;
+      done.push(el);
+      out.push(text);
+    }
+    return out.length ? read.trimEnd() + '\\n\\n' + out.join('\\n\\n') : read;
+  } catch (e) { return read; }
 })`;
