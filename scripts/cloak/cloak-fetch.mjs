@@ -10,7 +10,7 @@ import { INCOMPLETE, passInterstitial } from '../lib/interstitial.mjs';
 import { validateUrlWithDns } from './lib/url-validation.mjs';
 import { RateLimiter } from './lib/rate-limiter.mjs';
 import { acquireSession } from './lib/session.mjs';
-import { CLEAN_CLONE_EXPR, PAGE_TEXT_EXPR, FULLER_TEXT_FN, ARTICLE_TEXT_FN, domToText } from '../camofox/page-clone.mjs';
+import { CLEAN_CLONE_EXPR, PAGE_TEXT_EXPR, FULLER_TEXT_FN, ARTICLE_TEXT_FN, XML_PAGE_FN, domToText } from '../camofox/page-clone.mjs';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -225,7 +225,7 @@ async function waitForSettle(page, maxMs) {
   const deadline = Date.now() + maxMs;
   let prev = -1;
   while (Date.now() < deadline) {
-    const len = await page.evaluate(() => (document.body ? document.body.innerText.length : 0)).catch(() => -2);
+    const len = await page.evaluate(() => (document.body ? document.body.innerText : document.documentElement?.textContent || '').length).catch(() => -2);
     if (len > 0 && len === prev) return;
     prev = len;
     await sleep(Math.min(250, Math.max(0, deadline - Date.now())));
@@ -319,6 +319,17 @@ function fileText(buf, contentType) {
   const text = (bom && decode(bom, false)) ?? decode('utf-8', true) ?? (charset && decode(charset, false)) ?? decode('windows-1252', false);
   // Control characters other than tab, newlines, form feed and escape: not a text.
   return text === null || /[\x00-\x08\x0b\x0e-\x1a\x1c-\x1f]/.test(text) ? null : text;
+}
+
+// A feed, a sitemap or another XML: { text, title }, or null when the page is not XML. The source of XML with a
+// syntax error comes from the response, because the page only has what precedes the error.
+async function readXml(page, response) {
+  const read = (raw) => page.evaluate(`${XML_PAGE_FN}(${raw === undefined ? '' : JSON.stringify(raw)})`).catch(() => null);
+  const xml = await read();
+  if (!xml?.malformed) return xml;
+  const body = await withTimeout(Promise.resolve(response?.body?.()), 5000, 'body').catch(() => null);
+  const raw = body && fileText(body, response.headers()['content-type']);
+  return raw ? read(raw) : null;
 }
 
 // Opens the text of the downloaded file in the page, at its own URL and without a second request to the
@@ -427,15 +438,19 @@ async function fetchInContext(context, url, opts, existingPage = null) {
     }
 
     const finalUrl = typeof page.url === 'function' ? page.url() : page.url;
-    const title = await page.title().catch(() => '');
+    let format = opts.format;
+    const xml = opts.expr || format === 'readability' || format === 'text' ? await readXml(page, navResponse) : null;
+    const title = xml?.title || await page.title().catch(() => '');
 
     let content;
-    let format = opts.format;
     let exprError = null;
     const meta = {};
     if (opts.expr) {
       format = 'expr';
       try { content = await evalExpr(page, opts.expr); } catch (e) { content = ''; exprError = String(e?.message || e).split('\n')[0]; }
+    } else if (xml) {
+      content = xml.text;
+      format = 'text';
     } else if (format === 'html') {
       content = await page.content();
     } else if (format === 'markdown') {
@@ -487,6 +502,7 @@ async function fetchInContext(context, url, opts, existingPage = null) {
       ...meta,
       ...(partialLoad ? { partialLoad: true } : {}),
       ...(downloaded ? { download: true } : {}),
+      ...(xml ? { xml: true } : {}),
       retries: 0,
       elapsedMs: Date.now() - start,
     };

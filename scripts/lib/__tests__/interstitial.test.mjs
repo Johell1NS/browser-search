@@ -14,6 +14,7 @@ const goto = (url, ms) => `<script>setTimeout(() => location.replace('${url}'), 
 const form = (eom) => `<form action="https://consent.youtube.com/save" method="post"><input type="hidden" name="set_eom" value="${eom}"><button>x</button></form>`;
 const anubis = '<script id="anubis_challenge" type="application/json">{}</script><h1>Un momento</h1><p>Verifica in corso</p>';
 
+process.env.CLOAKBROWSER_AUTO_UPDATE ??= 'false'; // no "Update available" notice: from 0.7 on cloakbrowser needs a license key
 const browser = await launch({ headless: true });
 try {
   // Loads "url" from "pages" and tries to pass what it shows. Each case has its own context, so they run together.

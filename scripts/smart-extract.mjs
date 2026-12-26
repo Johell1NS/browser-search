@@ -48,6 +48,8 @@ BEHAVIOR:
   - Every URL goes through Camofox (readability → rendered text → snapshot, one page load).
     A PDF is read from the browser's PDF viewer, every page (source "camofox-pdf"). With --expr the
     page holds only that text: use document.body.innerText, a PDF has no elements to select.
+  - A feed (RSS, Atom), a sitemap or another XML is returned as its source (source "camofox-xml"). With --expr
+    document.body.innerText holds that source and the selectors find the XML elements (item, entry, loc...).
   - Every URL that fails is retried automatically with CloakBrowser, all in one browser.
     HTTP 403, 429 or 503 with a short page is a failure too: it is a challenge or a block page.
     The Anubis verification and the cookie page of YouTube/Google are passed (cookies refused) before reading.
@@ -334,11 +336,17 @@ function finish(url, steps, start, ctx, fields) {
 async function camofoxExpr(url, opts, ctx, steps, start) {
   const t = Math.min(opts.timeout, 30000);
   let emptyList = null;
+  let exprError = null;
   const tryResult = (tool, res) => {
     const v = res.data?.result;
     if (!res.failed && isEmptyList(v)) {
       emptyList = smartStringify(v);
       steps.push({ tool, ok: false, reason: 'empty list (0 elements)', elapsedMs: res.elapsedMs });
+      return null;
+    }
+    if (!res.failed) exprError = res.data.exprError || null;
+    if (!res.failed && exprError) {
+      steps.push({ tool, ok: false, reason: `expression failed: ${exprError}`, elapsedMs: res.elapsedMs });
       return null;
     }
     steps.push({ tool, ok: !res.failed && !isEmptyResult(v), reason: res.reason, elapsedMs: res.elapsedMs });
@@ -373,6 +381,8 @@ async function camofoxExpr(url, opts, ctx, steps, start) {
       ...(reason ? { reason } : isEmptyList(v) ? { warning: `the expression returned an empty list (0 elements); ${PDF_EXPR_HINT}` } : {}),
     });
   }
+  // Only CloakBrowser can read the source of XML with a syntax error.
+  if (s1.data?.xmlError) return blockedPage('camofox-evaluate', s1, s1.data.xmlError);
   const block1 = interstitialReason(s1.data?.interstitial) || blockReason(v1, s1.data?.pageChars);
   if (block1) return blockedPage('camofox-evaluate', s1, block1);
   let str = tryResult('camofox-evaluate', s1);
@@ -418,7 +428,7 @@ async function camofoxExpr(url, opts, ctx, steps, start) {
   }
   return finish(url, steps, start, ctx, {
     ok: false, content: last, chars: last?.length || 0, source: 'camofox',
-    reason: challenged ? 'error or challenge page detected' : loaded ? 'expression returned nothing on a loaded page: check the selector' : 'Camofox could not evaluate the expression',
+    reason: challenged ? 'error or challenge page detected' : loaded ? (exprError ? `expression failed on a loaded page: ${exprError}` : 'expression returned nothing on a loaded page: check the selector') : 'Camofox could not evaluate the expression',
     blocked: !loaded || isErrorPage(last),
   });
 }
@@ -440,6 +450,7 @@ async function camofoxRead(url, opts, ctx, steps, start) {
       pdf: pdfInfo(item.pdf),
     });
   }
+  if (item?.xml) candidates.push({ source: 'camofox-xml', content: item.xml.text, title: item.xml.title });
   if (item?.readability?.text) candidates.push({ source: 'camofox-readability', content: item.readability.text, title: item.readability.title || '' });
   const rendered = smartStringify(item?.renderedText);
   if (rendered) {
@@ -466,7 +477,9 @@ async function camofoxRead(url, opts, ctx, steps, start) {
   const pageChars = item?.pageChars || rendered?.length || candidates[0]?.content.length || 0;
   const block = interstitialReason(item?.interstitial) || blockReason(ctx.httpStatus, pageChars);
   for (const c of candidates) {
-    const poor = (c.pdf ? null : block) || isPoorContent(c.content, opts.minChars, url);
+    // XML is read whole: a short one is just a short file.
+    const min = c.source === 'camofox-xml' && !(ctx.httpStatus >= 400) ? 1 : opts.minChars;
+    const poor = (c.pdf ? null : block) || isPoorContent(c.content, min, url);
     if (!poor) {
       const r = finish(url, steps, start, ctx, { ok: true, content: c.content, chars: c.content.length, title, ...meta, source: c.source });
       if (c.pdf) r.pdf = c.pdf;
@@ -475,6 +488,9 @@ async function camofoxRead(url, opts, ctx, steps, start) {
     reason = poor;
   }
   if (item?.pdfError) reason = `PDF without readable text (${item.pdfError}); ${reason}`;
+  // The page opened, but what was read is not good: the step says why the URL goes to CloakBrowser.
+  const last = steps[steps.length - 1];
+  if (last.ok) Object.assign(last, { ok: false, reason });
   const best = candidates.sort((a, b) => b.content.length - a.content.length)[0] || null;
   return finish(url, steps, start, ctx, {
     ok: false, content: best?.content || null, chars: best?.content.length || 0, title, source: best?.source || 'camofox',
@@ -545,8 +561,9 @@ async function processCloak(urls, opts) {
   // Half the per-URL budget: --timeout raises it for slow pages (default 60000 → 30 s).
   const nav = Math.floor(opts.timeout / 2);
   const args = [...urls, '--format', 'readability', '--wait', String(opts.wait), '--timeout', String(nav), '--concurrency', String(conc)];
-  // cloak-fetch cuts at 100000 characters by default: here the only limit is the one asked for (see cut()).
-  args.push('--max-chars', String(opts.maxChars || Number.MAX_SAFE_INTEGER));
+  // cloak-fetch cuts at 100000 characters by default: here the whole text is needed, to check its length and to
+  // report it in "chars". The limit asked for is applied at the end, as for Camofox (see cut()).
+  args.push('--max-chars', String(Number.MAX_SAFE_INTEGER));
   if (opts.expr) args.push('--expr', opts.expr);
   if (opts.verbose) args.push('--verbose');
   const rounds = Math.ceil(urls.length / conc);
@@ -578,8 +595,8 @@ async function processCloak(urls, opts) {
         : it.exprEmpty ? 'expression returned nothing: check the selector, or the element is not on the page (login, age gate, consent wall)'
         : isErrorPage(it.content) ? 'error or challenge page detected via --expr'
         : isEmptyList(it.content) && (it.httpStatus >= 400 || (it.challenge && !it.challengeResolved)) ? 'empty list on an error or challenge page' : null)
-      // A downloaded text file is read whole: a short one is just a short file.
-      : isPoorContent(it.content, it.download ? 1 : opts.minChars, url));
+      // A downloaded text file and XML are read whole: a short one is just a short file.
+      : isPoorContent(it.content, it.download || (it.xml && !(it.httpStatus >= 400)) ? 1 : opts.minChars, url));
     // With --expr any result would come from Chromium's viewer, not from the document.
     if (it.pdf && (poor || opts.expr)) {
       poor = 'PDF: CloakBrowser (Chromium) cannot read the text of a PDF; read it without --fallback, Camofox reads the whole document';

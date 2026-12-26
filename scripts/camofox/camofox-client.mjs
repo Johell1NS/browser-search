@@ -223,7 +223,7 @@ async function waitForSettle(tabId, maxMs = 2000) {
     let cur = null;
     try {
       const r = await request("POST", `/tabs/${tabId}/evaluate`, {
-        body: { userId: USER_ID, expression: "document.readyState + ':' + (document.body ? document.body.innerText.length : 0)" },
+        body: { userId: USER_ID, expression: "document.readyState + ':' + (document.body ? document.body.innerText : document.documentElement?.textContent || '').length" },
         timeoutMs: Math.max(1000, deadline - Date.now()),
         quiet: true,
       });

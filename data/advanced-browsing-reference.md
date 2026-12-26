@@ -67,6 +67,8 @@ exec node <skill_dir>/scripts/camofox/camofox.mjs tab close <tabId>
 
 > **HTTP status:** On Camofox 1.15+, `tab open`, `evaluate`, `snapshot` and `readability` also return `httpStatus` and `navigationOk`. A status of 400 or higher does not always mean failure (some sites serve real content with a 403 after a challenge), so check the content too: with such a status `evaluate` and `readability` add `pageChars`, the length of the whole page (a 403, 429 or 503 with a short page is a challenge or a block page).
 
+> **Expression errors:** when the expression of `evaluate` or `tab evaluate` fails, the result is `null` and `exprError` says why (the error thrown, a syntax error, or a value that cannot be returned). On a feed or another XML the expression can use both the XML elements (`document.querySelectorAll('item')`) and the source (`document.body.innerText`). XML with a syntax error is not shown by Firefox: `evaluate` then gives `xmlError`, and `smart-extract` reads it with CloakBrowser.
+
 > **Intermediate pages:** `readability`, `evaluate`, `snapshot`, `screenshot` and `tab open --wait` wait for the real page when the site first shows the Anubis verification (at most 25s), the cookie page of YouTube/Google or the cookie box over the Google pages (the optional cookies are refused), or an empty page that loads the real one by script (at most 8s). When the real page does not open, the result has `interstitial` (`anubis` or `google-consent`): the content is not the page you asked for. A page that stays empty, or a Google box that stays open, gives a `warning` instead.
 
 > **Storage:** Camofox persists cookies and localStorage of every visited site and never prunes them; a large file can exhaust the server heap when the session is recreated. `camofox.mjs` therefore resets the stored state automatically every 7 days (only when no session is active; consent banners and anti-bot cookies are regenerated on the next visit). `CAMOFOX_STORAGE_MAX_AGE_DAYS` changes the interval (`0` disables it), `CAMOFOX_STORAGE_MARKER` the marker file (default `~/.cache/browser-search/camofox-storage-reset`).
@@ -136,7 +138,7 @@ Every result has `httpStatus`, `challenge` (anti-bot system detected, or null) a
 exec node <skill_dir>/scripts/cloak/cloak-fetch.mjs "https://example.com" --expr "document.querySelector('h1')?.textContent"
 ```
 
-With `--expr` the content is the expression's result (`format: "expr"`); `exprEmpty: true` when it returned nothing, `exprError` when it threw.
+With `--expr` the content is the expression's result (`format: "expr"`); `exprEmpty: true` when it returned nothing, `exprError` when it threw. `xml: true` means that the URL is a feed or another XML: the content (`text`, `readability`) is its whole source.
 
 ### Timing
 
