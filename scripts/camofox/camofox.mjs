@@ -840,6 +840,8 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
             renderedText = t.text;
             consentBanner = t.banner;
           } catch { /* il testo e' solo un ulteriore fallback */ }
+          // Non letto prima, per esempio perche' la pagina stava cambiando.
+          if (mainChars === null && !(navInfo.httpStatus >= 400)) mainChars = await client.waitForMain(tabId, 1000);
           // Il testo della pagina non vede i componenti web e i frame: se il contenuto e' li', lo snapshot (lento) non serve.
           const embedded = await client.embeddedText(tabId);
           const shown = renderedText?.trim().length || 0;
