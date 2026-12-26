@@ -6,7 +6,7 @@ import { tmpdir, homedir } from "node:os";
 import { execSync } from "node:child_process";
 import * as client from "./camofox-client.mjs";
 import { domToText } from "./page-clone.mjs";
-import { passInterstitial } from "../lib/interstitial.mjs";
+import { INCOMPLETE, PAGE_STATUS_EXPR, passInterstitial } from "../lib/interstitial.mjs";
 import { acquireLock, eventSince, lastSeen, lockedByOthers, markEvent } from "../lib/coordination.mjs";
 
 const subcommand = process.argv[2];
@@ -103,7 +103,8 @@ Subcomandi:
                                        Estrai articolo da 1+ URL (con --min-chars: se troppo corto, snapshot e testo nella stessa tab)
   evaluate <url> "<expression>"        Esegui JS su un URL (PDF: document.body.innerText e' il testo di tutte le pagine)
   snapshot <url>                       Accessibility tree
-  screenshot <url> [output-path]       Screenshot PNG
+  screenshot <url> [output-path] [--fullpage]
+                                       Screenshot PNG (--fullpage: tutta la pagina, non solo la parte visibile)
   pdf <url> [output-path]              Salva il PDF aperto nel browser (file completo, richiede Camofox >= 1.16)
 
   tab open <url> [--wait]              Apre tab persistente, torna tabId (--wait: attende readyState)
@@ -116,7 +117,8 @@ Subcomandi:
   tab press <tabId> <key>              Premi un tasto (Enter, Escape, Tab...)
   tab scroll <tabId> [dir] [px]        Scroll su tab esistente
   tab navigate <tabId> <url>           Naviga su tab esistente
-  tab screenshot <tabId> [path]        Screenshot su tab esistente
+  tab screenshot <tabId> [path] [--fullpage]
+                                       Screenshot su tab esistente
   tab extract <tabId> '<schema>'       Estrai dati strutturati
   tab close <tabId>                    Chiude tab
   tab close-all                        Chiude tutti i tab
@@ -545,20 +547,30 @@ function isRetryableGone(err) {
 // it would kill the other processes' tabs. The URL fails and the caller handles it.
 const NO_RECOVERY = !!process.env.CAMOFOX_NO_RECOVERY;
 
-// Pagina intermedia (verifica Anubis, consenso ai cookie di Google/YouTube) al posto di quella chiesta: si
-// aspetta quella vera, lasciando 5 s della scadenza interna per leggerla. Se non arriva, tab.interstitial
-// dice a chi chiama che il contenuto non e' quello della pagina.
+// Pagina intermedia (verifica Anubis, consenso ai cookie di Google/YouTube, pagina ancora vuota) al posto di
+// quella chiesta: si aspetta quella vera, lasciando 5 s della scadenza interna per leggerla. Se non arriva,
+// tab.interstitial dice a chi chiama che il contenuto non e' quello della pagina; tab.warning che la pagina
+// e' quella giusta ma vuota o coperta dal riquadro dei cookie.
 async function passInterstitialTab(tab) {
   const left = deadlineMs > 0 ? deadlineMs - process.uptime() * 1000 - 5000 : Infinity;
+  const evaluate = async (expression) => (await client.evaluate(tab.tabId, expression))?.result;
   const res = await passInterstitial(
-    async (expression) => (await client.evaluate(tab.tabId, expression))?.result,
+    evaluate,
     () => client.waitForSettle(tab.tabId, 2000),
     Math.min(25000, left),
   );
-  if (!res) return;
+  if (!res) {
+    // Durante l'attesa la prima pagina puo' averne caricata un'altra da sola: vale lo stato di quella aperta ora.
+    const status = await evaluate(PAGE_STATUS_EXPR).catch(() => 0);
+    if (status > 0 && status !== tab.httpStatus) Object.assign(tab, { httpStatus: status, navigationOk: status < 400 });
+    return;
+  }
   client.logStep(`Pagina intermedia (${res.type}): ${res.passed ? "superata" : "non superata"}`);
-  // Lo stato HTTP era quello della pagina intermedia.
-  if (res.passed) tab.httpStatus = res.httpStatus ?? undefined;
+  // Lo stato HTTP era quello della pagina intermedia (per i tipi INCOMPLETE puo' essere rimasta la stessa pagina).
+  if (res.passed) {
+    tab.httpStatus = res.httpStatus ?? (INCOMPLETE[res.type] ? tab.httpStatus : undefined);
+    if (res.httpStatus) tab.navigationOk = res.httpStatus < 400;
+  } else if (INCOMPLETE[res.type]) tab.warning = INCOMPLETE[res.type];
   else tab.interstitial = res.type;
 }
 
@@ -608,6 +620,7 @@ function navStatus(tab) {
   if (tab?.httpStatus !== undefined) out.httpStatus = tab.httpStatus;
   if (tab?.navigationOk !== undefined) out.navigationOk = tab.navigationOk;
   if (tab?.interstitial) out.interstitial = tab.interstitial;
+  if (tab?.warning) out.warning = tab.warning;
   return out;
 }
 
@@ -830,18 +843,61 @@ async function cmdSnapshot(url) {
   ok(item);
 }
 
-async function cmdScreenshot(url, outputPath) {
-  const out = outputPath || join(tmpdir(), "camofox_screenshot.png");
+// <url|tabId> [file] e --fullpage in qualunque posizione. Un'opzione sbagliata non diventa il nome del file.
+function screenshotArgs(args) {
+  const isFull = (a) => /^--full-?page$/i.test(a);
+  const unknown = args.find((a) => a.startsWith("--") && !isFull(a));
+  if (unknown) fail(`unknown option ${unknown}: screenshot accepts only --fullpage`);
+  const [target, out] = args.filter((a) => !isFull(a));
+  if (!target) usage();
+  return { target, out: out || join(tmpdir(), "camofox_screenshot.png"), fullPage: args.some(isFull) };
+}
+
+// Firefox non fa immagini piu' lunghe di cosi' (per lato): il server risponde solo "Internal server error".
+const MAX_SHOT_PX = 32767;
+const PAGE_SIZE_EXPR = "(() => { const d = document.documentElement, b = document.body; return [Math.max(d.scrollWidth, b?.scrollWidth || 0), Math.max(d.scrollHeight, b?.scrollHeight || 0)]; })()";
+// Le immagini con loading=lazy fuori dalla parte visibile non sono mai state chieste: nella foto intera sarebbero vuote.
+const LOAD_LAZY_EXPR = "[...document.querySelectorAll('img[loading=\"lazy\"], iframe[loading=\"lazy\"]')].map((el) => { el.loading = 'eager'; }).length";
+const IMAGES_PENDING_EXPR = "[...document.images].filter((i) => !i.complete).length";
+const IMAGES_WAIT_MS = 8000;
+
+async function saveScreenshot(tabId, { out, fullPage }) {
+  const evaluate = async (expression) => (await client.evaluate(tabId, expression))?.result;
+  if (fullPage) {
+    try {
+      const end = Date.now() + IMAGES_WAIT_MS;
+      if (await evaluate(LOAD_LAZY_EXPR)) {
+        while (Date.now() < end && await evaluate(IMAGES_PENDING_EXPR)) await new Promise((r) => setTimeout(r, 300));
+      }
+    } catch { /* la foto si fa con le immagini che ci sono */ }
+  }
+  let res;
+  try {
+    res = await client.screenshotRaw(tabId, { fullPage });
+  } catch (err) {
+    const size = fullPage && err.status === 500 ? await evaluate(PAGE_SIZE_EXPR).catch(() => null) : null;
+    if (!size?.some((px) => px > MAX_SHOT_PX)) throw err;
+    throw new Error(`the page is ${size[0]}x${size[1]} px, too large for one picture (at most ${MAX_SHOT_PX} px per side): take it without --fullpage, or in parts with tab open, tab scroll and tab screenshot`);
+  }
+  const buf = Buffer.from(await res.arrayBuffer());
+  const dir = dirname(out);
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  writeFileSync(out, buf);
+}
+
+async function cmdScreenshot(args) {
+  const { target: url, ...shot } = screenshotArgs(args);
   await ensureBrowser();
-  await withRecoverableTab(url, async (tabId) => {
-    const res = await client.screenshotRaw(tabId);
-    const buf = Buffer.from(await res.arrayBuffer());
-    const dir = dirname(out);
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-    writeFileSync(out, buf);
-    return {};
-  });
-  ok({ screenshot: out });
+  let nav;
+  try {
+    nav = await withRecoverableTab(url, async (tabId, tab) => {
+      await saveScreenshot(tabId, shot);
+      return navStatus(tab);
+    }, { waitMs: 2000 });
+  } catch (err) {
+    fail(err.message);
+  }
+  ok({ screenshot: shot.out, ...nav });
 }
 
 async function cmdPdf(url, outputPath) {
@@ -974,14 +1030,13 @@ async function cmdTab(sub, args) {
       return;
     }
     case "screenshot": {
-      if (args.length === 0) usage();
-      const out = args[1] || join(tmpdir(), "camofox_screenshot.png");
-      const res = await client.screenshotRaw(args[0]);
-      const buf = Buffer.from(await res.arrayBuffer());
-      const dir = dirname(out);
-      if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-      writeFileSync(out, buf);
-      ok({ screenshot: out });
+      const { target: tabId, ...shot } = screenshotArgs(args);
+      try {
+        await saveScreenshot(tabId, shot);
+      } catch (err) {
+        fail(err.message);
+      }
+      ok({ screenshot: shot.out });
       return;
     }
     case "extract": {
@@ -1088,8 +1143,7 @@ switch (subcommand) {
     break;
   }
   case "screenshot": {
-    if (args.length === 0) usage();
-    await cmdScreenshot(args[0], args[1] || null);
+    await cmdScreenshot(args);
     break;
   }
   case "pdf": {

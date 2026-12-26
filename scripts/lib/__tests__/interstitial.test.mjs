@@ -1,10 +1,10 @@
-// Intermediate pages (Anubis, Google/YouTube cookie page): recognized, passed, never confused with real pages.
+// Intermediate pages (Anubis, Google/YouTube cookie page, empty page that loads the real one): recognized, passed, never confused with real pages.
 // They need the CloakBrowser binary (no network: every address is answered by the test).
 // Run: node scripts/lib/__tests__/interstitial.test.mjs
 
 import assert from 'node:assert';
 import { launch } from 'cloakbrowser';
-import { interstitialReason, passInterstitial } from '../interstitial.mjs';
+import { INCOMPLETE, interstitialReason, passInterstitial } from '../interstitial.mjs';
 import { PAGE_TEXT_EXPR } from '../../camofox/page-clone.mjs';
 
 const VIDEO = 'https://www.youtube.com/watch?v=test';
@@ -70,6 +70,33 @@ try {
   const text = await page.evaluate(PAGE_TEXT_EXPR);
   assert.equal(text.text.trim(), 'The video');
   assert.match(text.banner, /Prima di continuare/);
+
+  // The box over the pages of Google (accept comes first), and the empty page Google Search shows before the real one.
+  const HOME = 'https://www.google.com/?hl=it';
+  const SEARCH = 'https://www.google.com/search?q=x&udm=2';
+  const box2 = (onReject) => `<div id="CXQnmb"><p>${'Usiamo cookie e dati. '.repeat(20)}</p><button id="L2AGLb" onclick="document.title='accepted'">x</button><button id="W0wltc" onclick="${onReject}">x</button></div>`;
+  const reject = "document.title='refused'; document.getElementById('CXQnmb').style.display='none'";
+  const draw = "<div id=root></div><script>setTimeout(() => { document.getElementById('root').textContent = 'Drawn'; document.title = 'App'; }, 800)</script>";
+  const [home, stuck, other, search, app, empty, noScript, image] = await Promise.all([
+    run(HOME, { [HOME]: html('Google', '<p>Page</p>' + box2(reject)) }),
+    run(HOME, { [HOME]: html('Google', '<p>Page</p>' + box2('')) }, 1500),
+    run(FORUM, { [FORUM]: html('Topic', '<p>Page</p>' + box2(reject)) }),
+    run(SEARCH, { [SEARCH]: html('Google Search', goto(SEARCH + '&sei=1', 800)), [SEARCH + '&sei=1']: html('x', '<p>Results</p>' + box2(reject)) }),
+    run(FORUM, { [FORUM]: html('', draw) }),
+    run(FORUM, { [FORUM]: html('Empty', '<script>1</script>') }, 1500),
+    run(FORUM, { [FORUM]: html('Empty', '') }),
+    run(FORUM, { [FORUM]: html('Image', '<script>1</script><svg width="50" height="50"></svg>') }),
+  ]);
+  assert.deepEqual([home.res.type, home.res.passed, home.title], ['google-box', true, 'refused']);
+  assert.deepEqual([stuck.res.type, stuck.res.passed, stuck.title], ['google-box', false, 'Google']);
+  assert.deepEqual([other.res, other.title], [null, 'Topic']);
+  assert.deepEqual([search.res.type, search.res.passed, search.res.httpStatus, search.title], ['blank', true, 200, 'refused']);
+  assert.deepEqual([app.res.type, app.res.passed, app.title], ['blank', true, 'App']);
+  assert.deepEqual([empty.res.type, empty.res.passed], ['blank', false]);
+  assert.equal(noScript.res, null);
+  assert.equal(image.res, null);
+  // They do not replace the content: the page is read even when they stay.
+  assert.ok(INCOMPLETE['google-box'] && INCOMPLETE.blank);
 
   assert.equal(interstitialReason(null), null);
   assert.match(interstitialReason('anubis'), /Anubis/);
