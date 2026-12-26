@@ -664,6 +664,7 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
       let navInfo = {};
       let pdf = null;
       let pageChars = 0;
+      let own = 0;
       let wrongBlock = false;
       let partial = false;
       let consentBanner = '';
@@ -699,6 +700,7 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
           if (parsed?.pageChars) pageChars = parsed.pageChars;
           if (parsed?.fuller) fuller = parsed.fuller;
           if (parsed?.text) {
+            own = parsed.own;
             readabilityResult = { title: parsed.title, text: parsed.text, excerpt: parsed.excerpt, length: parsed.length, publishedTime: parsed.publishedTime || null, byline: parsed.byline || null };
             break;
           }
@@ -709,15 +711,14 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
         }
 
         const tooShort = readabilityResult && minChars > 0 && readabilityResult.text.trim().length < minChars;
-        // Meno di 1000 caratteri e meno di un terzo della pagina: di solito Readability ha scelto il blocco
-        // sbagliato (un riquadro laterale). Stessa regola di cloak-fetch.mjs.
+        // Meno di 1000 caratteri utili (senza link e testo nascosto) e meno di un terzo della pagina: di solito
+        // Readability ha scelto il blocco sbagliato (riquadro laterale, menu). Stessa regola di cloak-fetch.mjs.
         if (readabilityResult && !tooShort) {
-          const kept = readabilityResult.text.replace(/\s+/g, " ").trim().length;
-          wrongBlock = kept < 1000 && kept * 3 < pageChars;
+          wrongBlock = own < 1000 && own * 3 < pageChars;
         }
         if (!readabilityResult || tooShort || wrongBlock) {
           client.logStep(tooShort || wrongBlock
-            ? `Readability troppo corta (${readabilityResult.text.trim().length} caratteri, pagina ${pageChars}), fallback a snapshot e testo nella stessa tab...`
+            ? `Readability troppo corta (${readabilityResult.text.trim().length} caratteri, ${own} utili, pagina ${pageChars}), fallback a snapshot e testo nella stessa tab...`
             : "Readability → null, fallback a snapshot e testo nella stessa tab...");
           try {
             snapshotResult = await client.snapshot(tabId);

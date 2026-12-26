@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { markSeen, serviceKey } from "../lib/coordination.mjs";
-import { CLEAN_CLONE_EXPR, PAGE_TEXT_EXPR, FULLER_TEXT_FN } from "./page-clone.mjs";
+import { CLEAN_CLONE_EXPR, PAGE_TEXT_EXPR, FULLER_TEXT_FN, ARTICLE_TEXT_FN } from "./page-clone.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -257,10 +257,11 @@ async function readability(tabId) {
   const expression =
     trustedTypesPolicy +
     js +
-    `; var a = new Readability(${CLEAN_CLONE_EXPR}).parse();` +
+    `; var a = new Readability(${CLEAN_CLONE_EXPR}, { serializer: (el) => el }).parse();` +
+    `var article = a?.content ? ${ARTICLE_TEXT_FN}(a.content) : null;` +
     `var pageChars = ${PAGE_TEXT_EXPR}.text` + ".replace(/\\s+/g, ' ').trim().length;" +
     `var fuller = ${FULLER_TEXT_FN}(a?.textContent);` +
-    'JSON.stringify({pageChars: pageChars, fuller: fuller, title: a?.title || null, text: a?.textContent || null, excerpt: a?.excerpt || null, length: a?.length || 0, publishedTime: a?.publishedTime || null, byline: a?.byline || null})';
+    'JSON.stringify({pageChars: pageChars, fuller: fuller, title: a?.title || null, text: article?.text || null, own: article?.own || 0, excerpt: a?.excerpt || null, length: a?.length || 0, publishedTime: a?.publishedTime || null, byline: a?.byline || null})';
   return evaluate(tabId, expression);
 }
 
