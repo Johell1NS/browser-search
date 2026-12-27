@@ -13,9 +13,10 @@ const SERVICE = serviceKey("searxng", SEARXNG_BASE);
 // are returned and the others are listed in "not_run". Many shell tools stop a command after 120 s, and all would be lost.
 const MAX_OTHERS_WAIT_MS = 60000;
 const DEFAULT_LIMIT = 20;
-// Many shell tools hide or cut an output longer than about 30,000 characters: queries without an
-// explicit --limit return fewer results (never below MIN_LIMIT) to keep the whole output below this size.
-const MAX_CHARS = 28000;
+// Many shell tools hide or cut an output longer than about 30,000 bytes (not characters: a Chinese one
+// takes 3): queries without an explicit --limit return fewer results (never below MIN_LIMIT) to keep the
+// JSON below this size. The rest is room for the messages on stderr, which those tools add to the output.
+const MAX_BYTES = 28000;
 const MIN_LIMIT = 5;
 // Bing web search answers automated requests with results of other queries, porn included
 // (searxng/searxng#4964): it is left out of every search. Bing news, images and videos work.
@@ -43,7 +44,7 @@ Flags per "search":
                              gli abilitati)
   --page <n>                 Numero pagina (default: 1)
   --limit <n>                Massimo risultati per query (0 = tutti; default: 20, o meno
-                             se l'uscita supera 28000 caratteri)
+                             se l'uscita supera 28000 byte)
 
 Variabili d'ambiente:
   SEARXNG_URL <url>          Indirizzo di SearXNG (default: http://127.0.0.1:8080)
@@ -563,7 +564,7 @@ async function cmdSearch() {
   };
   let limit = DEFAULT_LIMIT;
   let out = build(limit);
-  while (limit > MIN_LIMIT && JSON.stringify(out).length > MAX_CHARS) out = build(--limit);
+  while (limit > MIN_LIMIT && Buffer.byteLength(JSON.stringify(out)) > MAX_BYTES) out = build(--limit);
   // Compact JSON: the indentation only cost tokens.
   process.stdout.write(JSON.stringify(out) + "\n");
 }

@@ -49,6 +49,17 @@ if (!camofoxHost) {
   camofoxHost = ip && await Promise.all([listen(port, ip), listen(otherPort, ip)]).then(() => true, () => false) ? ip : 'host.docker.internal';
 }
 
+// smart-extract.mjs and CloakBrowser run on this computer, where that name may not work: see local-host.mjs.
+const byName = !/^[\d.]+$/.test(camofoxHost);
+const env = {
+  ...process.env,
+  BROWSER_SEARCH_TEST_UNSAFE: '1',
+  ...(byName ? {
+    BROWSER_SEARCH_TEST_LOCAL_NAME: camofoxHost,
+    NODE_OPTIONS: `${process.env.NODE_OPTIONS || ''} --import ${new URL('./local-host.mjs', import.meta.url).href}`.trim(),
+  } : {}),
+};
+
 // ── The modes ──
 const DEFAULT_EXPR = 'document.body.innerText';
 const MODES = {
@@ -72,7 +83,7 @@ function run(mode, pages) {
   // One expression for all the pages: each one finds its own from its address.
   if (expr) argv.push('--expr', `({ ${pages.map((c) => `'/${c.name}': () => (${c.expr || DEFAULT_EXPR})`).join(', ')} }[location.pathname] || (() => ${DEFAULT_EXPR}))()`);
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, argv, { env: { ...process.env, BROWSER_SEARCH_TEST_UNSAFE: '1' }, windowsHide: true });
+    const child = spawn(process.execPath, argv, { env, windowsHide: true });
     let stdout = '';
     child.stdout.setEncoding('utf8').on('data', (d) => { stdout += d; });
     child.stderr.resume();
