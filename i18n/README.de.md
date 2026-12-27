@@ -24,10 +24,19 @@
 
 ## So sieht es aus
 
-Der erste Browser bekam keine Antwort von Stack Overflow, also wechselte das Skript im selben Aufruf zum Stealth-Browser:
+<p align="center">
+  <img src="../img/demo.gif" alt="Demo: Der Agent findet die IMDb-Bewertung von The Odyssey und den Preis einer gebrauchten RTX 4090, auch auf Seiten, die einen einfachen Abruf blockieren" width="760">
+</p>
+
+<details>
+<summary><b>Was das Skript zurückgibt, wenn eine Seite blockiert ist</b></summary>
+
+<br>
+
+Britannica blockierte den ersten Browser, also wechselte das Skript im selben Aufruf zum Stealth-Browser:
 
 ```bash
-node scripts/smart-extract.mjs "https://stackoverflow.com/questions/11227809/..."
+node scripts/smart-extract.mjs "https://www.britannica.com/story/why-is-the-sky-blue"
 ```
 
 ```jsonc
@@ -38,10 +47,10 @@ node scripts/smart-extract.mjs "https://stackoverflow.com/questions/11227809/...
   "results": [{
     "ok": true,
     "source": "cloak",
-    "chars": 92598,
-    "content": "25 Answers … You are a victim of branch prediction fail. …",
+    "chars": 3669,
+    "content": "… Why is the sky blue? The science behind blue skies and beautiful sunsets. …",
     "steps": [
-      { "tool": "camofox-readability", "ok": false, "reason": "timeout after 35000 ms" },
+      { "tool": "camofox-readability", "ok": false, "reason": "HTTP 403 with a short page …" },
       { "tool": "cloak", "ok": true }
     ]
   }]
@@ -49,6 +58,8 @@ node scripts/smart-extract.mjs "https://stackoverflow.com/questions/11227809/...
 ```
 
 Diese Befehle tippst du nie selbst: Du stellst eine Frage, und der Agent führt sie aus.
+
+</details>
 
 ⭐ **Nützlich für dich? Ein Stern hilft anderen, den Skill zu finden.**
 

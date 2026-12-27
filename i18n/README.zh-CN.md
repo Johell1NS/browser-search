@@ -24,10 +24,19 @@
 
 ## 实际效果
 
-第一个浏览器没有得到 Stack Overflow 的响应，于是脚本在同一次调用中切换到了隐身浏览器：
+<p align="center">
+  <img src="../img/demo.gif" alt="演示：代理查到 The Odyssey 的 IMDb 评分和二手 RTX 4090 的价格，包括从会拦截简单抓取的页面中读取" width="760">
+</p>
+
+<details>
+<summary><b>页面被拦截时脚本返回的内容</b></summary>
+
+<br>
+
+Britannica 拦截了第一个浏览器，于是脚本在同一次调用中切换到了隐身浏览器：
 
 ```bash
-node scripts/smart-extract.mjs "https://stackoverflow.com/questions/11227809/..."
+node scripts/smart-extract.mjs "https://www.britannica.com/story/why-is-the-sky-blue"
 ```
 
 ```jsonc
@@ -38,10 +47,10 @@ node scripts/smart-extract.mjs "https://stackoverflow.com/questions/11227809/...
   "results": [{
     "ok": true,
     "source": "cloak",
-    "chars": 92598,
-    "content": "25 Answers … You are a victim of branch prediction fail. …",
+    "chars": 3669,
+    "content": "… Why is the sky blue? The science behind blue skies and beautiful sunsets. …",
     "steps": [
-      { "tool": "camofox-readability", "ok": false, "reason": "timeout after 35000 ms" },
+      { "tool": "camofox-readability", "ok": false, "reason": "HTTP 403 with a short page …" },
       { "tool": "cloak", "ok": true }
     ]
   }]
@@ -49,6 +58,8 @@ node scripts/smart-extract.mjs "https://stackoverflow.com/questions/11227809/...
 ```
 
 这些命令不需要你输入：你提出问题，由代理来执行。
+
+</details>
 
 ⭐ **对你有用吗？点一颗星，帮助更多人找到它。**
 

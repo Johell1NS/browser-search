@@ -24,10 +24,19 @@
 
 ## 実際の動作
 
-最初のブラウザはStack Overflowから応答を得られなかったため、スクリプトは同じ呼び出しの中でステルスブラウザに切り替えました：
+<p align="center">
+  <img src="../img/demo.gif" alt="デモ：エージェントがThe OdysseyのIMDb評価と中古RTX 4090の価格を調べる様子。単純な取得をブロックするページも読み取ります" width="760">
+</p>
+
+<details>
+<summary><b>ページがブロックされたときのスクリプトの出力</b></summary>
+
+<br>
+
+Britannicaが最初のブラウザをブロックしたため、スクリプトは同じ呼び出しの中でステルスブラウザに切り替えました：
 
 ```bash
-node scripts/smart-extract.mjs "https://stackoverflow.com/questions/11227809/..."
+node scripts/smart-extract.mjs "https://www.britannica.com/story/why-is-the-sky-blue"
 ```
 
 ```jsonc
@@ -38,10 +47,10 @@ node scripts/smart-extract.mjs "https://stackoverflow.com/questions/11227809/...
   "results": [{
     "ok": true,
     "source": "cloak",
-    "chars": 92598,
-    "content": "25 Answers … You are a victim of branch prediction fail. …",
+    "chars": 3669,
+    "content": "… Why is the sky blue? The science behind blue skies and beautiful sunsets. …",
     "steps": [
-      { "tool": "camofox-readability", "ok": false, "reason": "timeout after 35000 ms" },
+      { "tool": "camofox-readability", "ok": false, "reason": "HTTP 403 with a short page …" },
       { "tool": "cloak", "ok": true }
     ]
   }]
@@ -49,6 +58,8 @@ node scripts/smart-extract.mjs "https://stackoverflow.com/questions/11227809/...
 ```
 
 これらのコマンドを自分で入力することはありません。質問をすれば、エージェントが実行します。
+
+</details>
 
 ⭐ **お役に立ちましたか？スターを付けていただくと、ほかの人にも見つけてもらいやすくなります。**
 

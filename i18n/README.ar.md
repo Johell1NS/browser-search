@@ -24,10 +24,19 @@
 
 ## شاهدها أثناء العمل
 
-لم يحصل المتصفح الأول على رد من Stack Overflow، فانتقل السكربت إلى المتصفح المتخفي في الاستدعاء نفسه:
+<p align="center">
+  <img src="../img/demo.gif" alt="عرض توضيحي: يعثر الوكيل على تقييم فيلم The Odyssey في IMDb وعلى سعر بطاقة RTX 4090 مستعملة، حتى من صفحات تحظر الجلب البسيط" width="760">
+</p>
+
+<details>
+<summary><b>ما يعيده السكربت عندما تكون الصفحة محظورة</b></summary>
+
+<br>
+
+حظر موقع Britannica المتصفح الأول، فانتقل السكربت إلى المتصفح المتخفي في الاستدعاء نفسه:
 
 ```bash
-node scripts/smart-extract.mjs "https://stackoverflow.com/questions/11227809/..."
+node scripts/smart-extract.mjs "https://www.britannica.com/story/why-is-the-sky-blue"
 ```
 
 ```jsonc
@@ -38,10 +47,10 @@ node scripts/smart-extract.mjs "https://stackoverflow.com/questions/11227809/...
   "results": [{
     "ok": true,
     "source": "cloak",
-    "chars": 92598,
-    "content": "25 Answers … You are a victim of branch prediction fail. …",
+    "chars": 3669,
+    "content": "… Why is the sky blue? The science behind blue skies and beautiful sunsets. …",
     "steps": [
-      { "tool": "camofox-readability", "ok": false, "reason": "timeout after 35000 ms" },
+      { "tool": "camofox-readability", "ok": false, "reason": "HTTP 403 with a short page …" },
       { "tool": "cloak", "ok": true }
     ]
   }]
@@ -49,6 +58,8 @@ node scripts/smart-extract.mjs "https://stackoverflow.com/questions/11227809/...
 ```
 
 لن تكتب هذه الأوامر بنفسك أبدًا: أنت تطرح سؤالًا، والوكيل ينفذها.
+
+</details>
 
 ⭐ **هل أفادتك؟ نجمة واحدة تساعد الآخرين على العثور عليها.**
 

@@ -24,10 +24,19 @@
 
 ## Voyez-la à l'œuvre
 
-Le premier navigateur n'a pas obtenu de réponse de Stack Overflow, le script est donc passé au navigateur furtif dans le même appel :
+<p align="center">
+  <img src="../img/demo.gif" alt="Démo : l'agent trouve la note IMDb de The Odyssey et le prix d'une RTX 4090 d'occasion, y compris sur des pages qui bloquent une simple requête" width="760">
+</p>
+
+<details>
+<summary><b>Ce que renvoie le script quand une page est bloquée</b></summary>
+
+<br>
+
+Britannica a bloqué le premier navigateur, le script est donc passé au navigateur furtif dans le même appel :
 
 ```bash
-node scripts/smart-extract.mjs "https://stackoverflow.com/questions/11227809/..."
+node scripts/smart-extract.mjs "https://www.britannica.com/story/why-is-the-sky-blue"
 ```
 
 ```jsonc
@@ -38,10 +47,10 @@ node scripts/smart-extract.mjs "https://stackoverflow.com/questions/11227809/...
   "results": [{
     "ok": true,
     "source": "cloak",
-    "chars": 92598,
-    "content": "25 Answers … You are a victim of branch prediction fail. …",
+    "chars": 3669,
+    "content": "… Why is the sky blue? The science behind blue skies and beautiful sunsets. …",
     "steps": [
-      { "tool": "camofox-readability", "ok": false, "reason": "timeout after 35000 ms" },
+      { "tool": "camofox-readability", "ok": false, "reason": "HTTP 403 with a short page …" },
       { "tool": "cloak", "ok": true }
     ]
   }]
@@ -49,6 +58,8 @@ node scripts/smart-extract.mjs "https://stackoverflow.com/questions/11227809/...
 ```
 
 Vous ne tapez jamais ces commandes : vous posez une question et l'agent les exécute.
+
+</details>
 
 ⭐ **Elle vous est utile ? Une étoile aide d'autres personnes à la trouver.**
 

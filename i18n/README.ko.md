@@ -24,10 +24,19 @@
 
 ## 실제 동작 보기
 
-첫 번째 브라우저가 Stack Overflow에서 응답을 받지 못하자, 스크립트가 같은 호출 안에서 스텔스 브라우저로 전환했습니다:
+<p align="center">
+  <img src="../img/demo.gif" alt="데모: 에이전트가 The Odyssey의 IMDb 평점과 중고 RTX 4090 가격을 찾습니다. 단순 요청을 차단하는 페이지도 읽습니다" width="760">
+</p>
+
+<details>
+<summary><b>페이지가 차단되었을 때 스크립트가 반환하는 내용</b></summary>
+
+<br>
+
+Britannica가 첫 번째 브라우저를 차단하자, 스크립트가 같은 호출 안에서 스텔스 브라우저로 전환했습니다:
 
 ```bash
-node scripts/smart-extract.mjs "https://stackoverflow.com/questions/11227809/..."
+node scripts/smart-extract.mjs "https://www.britannica.com/story/why-is-the-sky-blue"
 ```
 
 ```jsonc
@@ -38,10 +47,10 @@ node scripts/smart-extract.mjs "https://stackoverflow.com/questions/11227809/...
   "results": [{
     "ok": true,
     "source": "cloak",
-    "chars": 92598,
-    "content": "25 Answers … You are a victim of branch prediction fail. …",
+    "chars": 3669,
+    "content": "… Why is the sky blue? The science behind blue skies and beautiful sunsets. …",
     "steps": [
-      { "tool": "camofox-readability", "ok": false, "reason": "timeout after 35000 ms" },
+      { "tool": "camofox-readability", "ok": false, "reason": "HTTP 403 with a short page …" },
       { "tool": "cloak", "ok": true }
     ]
   }]
@@ -49,6 +58,8 @@ node scripts/smart-extract.mjs "https://stackoverflow.com/questions/11227809/...
 ```
 
 이 명령을 직접 입력할 일은 없습니다. 질문을 하면 에이전트가 실행합니다.
+
+</details>
 
 ⭐ **도움이 되셨나요? 별을 눌러 주시면 다른 사람들이 찾는 데 도움이 됩니다.**
 

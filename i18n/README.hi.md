@@ -24,10 +24,19 @@
 
 ## इसे काम करते देखें
 
-पहले ब्राउज़र को Stack Overflow से कोई जवाब नहीं मिला, इसलिए स्क्रिप्ट ने उसी कॉल में स्टेल्थ ब्राउज़र का इस्तेमाल किया:
+<p align="center">
+  <img src="../img/demo.gif" alt="डेमो: एजेंट The Odyssey की IMDb रेटिंग और पुराने RTX 4090 की कीमत खोजता है, उन पेजों से भी जो साधारण फ़ेच को ब्लॉक करते हैं" width="760">
+</p>
+
+<details>
+<summary><b>पेज ब्लॉक होने पर स्क्रिप्ट क्या लौटाती है</b></summary>
+
+<br>
+
+Britannica ने पहले ब्राउज़र को ब्लॉक कर दिया, इसलिए स्क्रिप्ट ने उसी कॉल में स्टेल्थ ब्राउज़र का इस्तेमाल किया:
 
 ```bash
-node scripts/smart-extract.mjs "https://stackoverflow.com/questions/11227809/..."
+node scripts/smart-extract.mjs "https://www.britannica.com/story/why-is-the-sky-blue"
 ```
 
 ```jsonc
@@ -38,10 +47,10 @@ node scripts/smart-extract.mjs "https://stackoverflow.com/questions/11227809/...
   "results": [{
     "ok": true,
     "source": "cloak",
-    "chars": 92598,
-    "content": "25 Answers … You are a victim of branch prediction fail. …",
+    "chars": 3669,
+    "content": "… Why is the sky blue? The science behind blue skies and beautiful sunsets. …",
     "steps": [
-      { "tool": "camofox-readability", "ok": false, "reason": "timeout after 35000 ms" },
+      { "tool": "camofox-readability", "ok": false, "reason": "HTTP 403 with a short page …" },
       { "tool": "cloak", "ok": true }
     ]
   }]
@@ -49,6 +58,8 @@ node scripts/smart-extract.mjs "https://stackoverflow.com/questions/11227809/...
 ```
 
 ये कमांड आपको कभी टाइप नहीं करने पड़ते: आप सवाल पूछते हैं और एजेंट इन्हें चलाता है।
+
+</details>
 
 ⭐ **आपके काम आया? एक स्टार दूसरों को इसे खोजने में मदद करता है।**
 

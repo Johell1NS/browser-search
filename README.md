@@ -24,10 +24,19 @@
 
 ## See it work
 
-The first browser got no answer from Stack Overflow, so the script switched to the stealth one in the same call:
+<p align="center">
+  <img src="img/demo.gif" alt="Demo: the agent finds the IMDb rating of The Odyssey and the price of a used RTX 4090, including from pages that block a simple fetch" width="760">
+</p>
+
+<details>
+<summary><b>What the script returns when a page is blocked</b></summary>
+
+<br>
+
+Britannica blocked the first browser, so the script switched to the stealth one in the same call:
 
 ```bash
-node scripts/smart-extract.mjs "https://stackoverflow.com/questions/11227809/..."
+node scripts/smart-extract.mjs "https://www.britannica.com/story/why-is-the-sky-blue"
 ```
 
 ```jsonc
@@ -38,10 +47,10 @@ node scripts/smart-extract.mjs "https://stackoverflow.com/questions/11227809/...
   "results": [{
     "ok": true,
     "source": "cloak",
-    "chars": 92598,
-    "content": "25 Answers … You are a victim of branch prediction fail. …",
+    "chars": 3669,
+    "content": "… Why is the sky blue? The science behind blue skies and beautiful sunsets. …",
     "steps": [
-      { "tool": "camofox-readability", "ok": false, "reason": "timeout after 35000 ms" },
+      { "tool": "camofox-readability", "ok": false, "reason": "HTTP 403 with a short page …" },
       { "tool": "cloak", "ok": true }
     ]
   }]
@@ -49,6 +58,8 @@ node scripts/smart-extract.mjs "https://stackoverflow.com/questions/11227809/...
 ```
 
 You never type these commands: you ask a question, and the agent runs them.
+
+</details>
 
 ⭐ **Useful to you? A star helps other people find it.**
 
