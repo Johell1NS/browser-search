@@ -34,6 +34,25 @@ assert.equal(text([
   '    - cell "It\'s new"',
 ].join('\n')), "Price: 10\tIt's new");
 
+// Every value stays in its column: empty cells, cells with more lines.
+assert.equal(text([
+  '- table:',
+  '  - row "Month New Used Note":',
+  ...['Month', 'New', 'Used', 'Note'].map((t) => `    - columnheader "${t}"`),
+  '  - row "May $30 One Two":',
+  '    - cell "May"',
+  '    - cell',
+  '    - cell "$30"',
+  '    - cell "One Two":',
+  '      - paragraph: One',
+  '      - paragraph: Two',
+  '  - row "June $50":',
+  '    - cell "June"',
+  '    - cell "$50"',
+  '    - cell',
+  '    - cell',
+].join('\n')), 'Month\tNew\tUsed\tNote\nMay\t\t$30\tOne / Two\nJune\t$50');
+
 // Values next to the name, dashes and brackets inside the text.
 assert.equal(text('- button "Time" [e5]: 0:00 / 0:22\n- paragraph: one - two [note] - three'), 'Time\n0:00 / 0:22\none - two [note] - three');
 

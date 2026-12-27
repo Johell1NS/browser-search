@@ -5,7 +5,7 @@
 import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { launch } from 'cloakbrowser';
-import { ARTICLE_TEXT_FN, CLEAN_CLONE_EXPR, PAGE_TEXT_EXPR } from '../../camofox/page-clone.mjs';
+import { ADD_LEAD_FN, ARTICLE_TEXT_FN, CLEAN_CLONE_EXPR, PAGE_TEXT_EXPR } from '../../camofox/page-clone.mjs';
 
 const readabilityJs = readFileSync(new URL('../../camofox/Readability.js', import.meta.url), 'utf8');
 process.env.CLOAKBROWSER_AUTO_UPDATE ??= 'false'; // no "Update available" notice: from 0.7 on cloakbrowser needs a license key
@@ -44,6 +44,27 @@ try {
   r = await articleText('<div id="root"><table><tr><th>Name</th><th>Price</th></tr><tr><td>Tea</td><td>3</td></tr></table></div>');
   assert.equal(r.text, 'Name\tPrice\nTea\t3');
 
+  // Every value stays in its column: empty cells, also the first one of the text, and cells with blocks inside.
+  const table = (rows, tag = 'table') => articleText(`<div id="root"><${tag}>${rows}</${tag}></div>`).then((x) => x.text);
+  const months = '<tr><th></th><th>New</th><th>Change</th><th>Used</th></tr><tr><td>May</td><td></td><td>&nbsp;</td><td>$30</td></tr><tr><td>June</td><td>$50</td><td>+1</td><td></td></tr>';
+  assert.equal(await table(months), '\tNew\tChange\tUsed\nMay\t\t\t$30\nJune\t$50\t+1');
+  assert.equal(await table(months.replace(/<td>([^<]+)</g, '<td>\n <div><p>$1</p></div>\n<')), '\tNew\tChange\tUsed\nMay\t\t\t$30\nJune\t$50\t+1');
+  // The lines of a cell do not break the row, unless the cell is alone in it.
+  assert.equal(await table('<tr><td>A<br>B</td><td><ul><li>C</li><li>D</li></ul></td></tr><tr><td colspan="2">E<br>F</td></tr>'), 'A / B\tC / D\nE\nF');
+  // Cells that span more columns or rows. The next table body starts again.
+  assert.equal(await table('<tr><th rowspan="2">Year</th><th colspan="2">Price</th><th>Note</th></tr><tr><th>New</th><th>Used</th><th>n</th></tr><tr><td rowspan="2">2026</td><td></td><td>1</td><td>x</td></tr><tr><td>2</td><td>3</td><td>y</td></tr>'),
+    'Year\tPrice\t\tNote\n\tNew\tUsed\tn\n2026\t\t1\tx\n\t2\t3\ty');
+  // Columns without any text (icons, spaces) leave nothing, and neither do empty rows.
+  assert.equal(await table('<tr><td>1.</td><td><i></i></td><td>Title</td></tr><tr><td></td><td></td><td></td></tr><tr><td colspan="2"></td><td>3 points</td></tr>'), '1.\tTitle\n\t3 points');
+  // Rows without their table (Readability can return only its body): all the columns stay, whatever the width of each group.
+  await load('<div id="root"></div><table><tbody><tr><td>May</td><td></td><td>$30</td><td>+1</td></tr></tbody><tbody><tr><td>June</td><td>$50</td></tr></tbody></table>');
+  r = await page.evaluate(`(() => { const root = document.querySelector('#root'); document.querySelectorAll('tbody').forEach((b) => { const d = document.createElement('div'); d.append(...b.children); root.append(d); }); return ${ARTICLE_TEXT_FN}(root); })()`);
+  assert.equal(r.text, 'May\t\t$30\t+1\nJune\t$50');
+  // A table used for the layout of the page is read as before, and the one inside it by columns.
+  assert.equal(await table('<tr><td><p>Home</p></td><td></td><td><p>Text</p><table><tr><th>A</th><th>B</th><th>C</th></tr><tr><td>1</td><td></td><td>3</td></tr></table></td></tr>'), 'Home\n\nText\n\nA\tB\tC\n1\t\t3');
+  const layout = await table(`<tr><td>Menu</td><td></td><td>${prose(14)}</td></tr>`);
+  assert.ok(!layout.includes('\t') && layout.split('\n\n').length === 15, layout.slice(0, 200));
+
   // Menus before the article are left out; the date beside them, and the links after it, stay.
   r = await articleText(`<div id="root"><div><ul>${links(20)}</ul></div><div>12 February 2013</div><div><div>${prose(12)}</div></div><div>See also<ul>${links(20)}</ul></div></div>`);
   assert.ok(r.text.startsWith('12 February 2013\n'), r.text.slice(0, 80));
@@ -70,6 +91,30 @@ try {
   await load(`<main><article><h1>Test</h1>${prose(10)}</article></main>`);
   r = await page.evaluate(`${readabilityJs};(() => { const a = new Readability(${CLEAN_CLONE_EXPR}, { serializer: (el) => el }).parse(); return ${ARTICLE_TEXT_FN}(a.content); })()`);
   assert.equal(r.text.split('\n\n').filter((l) => l.startsWith('Paragraph ')).length, 10);
+
+  // Cells that Readability would drop: the next ones do not move.
+  await load(`<main><article><h1>Test</h1>${prose(6)}<table><tr><th>Book</th><th>By</th><th>Rank</th><th>Price</th></tr><tr><td>One</td><td class="author">Smith</td><td aria-hidden="true">-</td><td>$5</td></tr><tr><td>Two</td><td class="author">Jones</td><td style="visibility: hidden">HIDDEN</td><td>$6</td></tr></table></article></main>`);
+  r = await page.evaluate(`${readabilityJs};(() => { const a = new Readability(${CLEAN_CLONE_EXPR}, { serializer: (el) => el }).parse(); return ${ARTICLE_TEXT_FN}(a.content); })()`);
+  assert.ok(r.text.endsWith('Book\tBy\tRank\tPrice\nOne\tSmith\t-\t$5\nTwo\tJones\t\t$6'), r.text.slice(-120));
+
+  // The beginning of the content, left out of the text that was read, is added; menus, buttons and hidden boxes are not.
+  const withLead = async (html, read) => { await load(html); return page.evaluate(`${ADD_LEAD_FN}(${JSON.stringify(read)})`); };
+  const text = 'The body of the page starts here, with words that are easy to find again.';
+  const hero = '<div><b>8.3</b> <span>647 votes</span></div><nav>NAVLINKS</nav><button>BUTTON</button><div hidden>HIDDEN</div><p>A short summary.</p>';
+  const top = '<header><h1><a href="https://example.com/">Test</a></h1><p>The motto of the site, not of this page</p></header>';
+  assert.equal(await withLead(`${top}<main><section><h1>Blue kettle</h1>${hero}</section><section><p>${text}</p></section></main>`, text), `Blue kettle\n8.3 647 votes\nA short summary.\n\n${text}`);
+  // The same when the first lines of the text are not in a row in the page: they are not repeated.
+  assert.equal(await withLead(`<h1>Blue kettle</h1>${hero}<div><h2>Units:</h2><i>Metric</i><i>US</i><p>${text}</p></div>`, `Units:\n\n${text}`), `Blue kettle\n8.3 647 votes\nA short summary.\n\nUnits:\n\n${text}`);
+  // Nothing changes when the text already has it, with nothing in between, without a sure title or a sure start.
+  for (const [html, read] of [
+    [`<h1>Blue kettle</h1>${hero}<p>${text}</p>`, `Blue kettle\n8.3 647 votes\nA short summary.\n${text}`],
+    [`<h1>Blue kettle</h1><p>5 min</p><p>${text}</p>`, text],
+    [`<h1>Popular</h1>${hero}<h1>Latest</h1><p>${text}</p>`, text],
+    [`${top}<p>${text}</p>`, text],
+    [`<h1>Blue kettle</h1>${hero}<p>${text}</p>`, 'Words that this page does not have, read from somewhere else.'],
+    [`<h1>Blue kettle</h1><ul>${links(12)}</ul><p>${text}</p>`, text],
+    [`<h1>Blue kettle</h1>${prose(50)}<p>${text}</p>`, text],
+  ]) assert.equal(await withLead(html, read), read, html.slice(0, 80));
 } finally {
   await browser.close();
 }
