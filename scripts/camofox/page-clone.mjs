@@ -45,6 +45,12 @@ export const CLEAN_CLONE_EXPR = `(() => {
       for (const b of ${FIND_BANNERS}) copy[b.index].remove();
     }
   } catch (e) {}
+  // Readability drops the cells with these marks, and the ones after them would move to another column.
+  for (const cell of clone.querySelectorAll('td, th')) {
+    if (/visibility:\\s*hidden/i.test(cell.getAttribute('style') || '')) { cell.textContent = ''; cell.removeAttribute('style'); }
+    cell.removeAttribute('aria-hidden');
+    if (/byline|author|dateline|writtenby/i.test(cell.className + ' ' + cell.id)) { cell.removeAttribute('class'); cell.removeAttribute('id'); }
+  }
   return clone;
 })()`;
 
@@ -126,6 +132,10 @@ export const MAIN_MIN_CHARS = 300;
 export const ONLY_MENU_CHARS = 100;
 export const MAIN_WAIT_MS = 7000;
 
+// The parts of a page that are not its article.
+const APART_TAGS = `'nav, aside, footer, header, dialog, form, button, select, noscript, script, style, template, [role="navigation"], [role="complementary"], [role="banner"], [role="contentinfo"], [role="dialog"], [aria-hidden="true"]'`;
+const APART_NAMES = `/comment|related|recommend|promo|newsletter|subscribe|sponsor|sidebar|share|social|outbrain|taboola|cookie|consent|gdpr|advert|breadcrumb|feedback|footer|(^|[-_ ])(ads?|menu|toc|tags?)([-_ ]|$)/i`;
+
 // Readability keeps the block with the highest score and drops the ones beside it: sections of a manual, parts
 // of an article split by ads, code samples. Nothing in its result says so. This function takes the text it
 // returned and looks for the paragraphs of the page that are missing from it. When they matter it returns the
@@ -139,8 +149,8 @@ export const FULLER_TEXT_FN = `((article) => {
     const kept = flat(article);
     if (!kept) return null;
     const inline = /^(A|ABBR|B|BDI|CITE|CODE|DATA|DEL|DFN|EM|FONT|I|INS|KBD|LABEL|MARK|Q|S|SAMP|SMALL|SPAN|STRONG|SUB|SUP|TIME|TT|U|VAR|WBR)$/i;
-    const apartTags = 'nav, aside, footer, header, dialog, form, button, select, noscript, script, style, template, [role="navigation"], [role="complementary"], [role="banner"], [role="contentinfo"], [role="dialog"], [aria-hidden="true"]';
-    const apartNames = /comment|related|recommend|promo|newsletter|subscribe|sponsor|sidebar|share|social|outbrain|taboola|cookie|consent|gdpr|advert|breadcrumb|feedback|footer|(^|[-_ ])(ads?|menu|toc|tags?)([-_ ]|$)/i;
+    const apartTags = ${APART_TAGS};
+    const apartNames = ${APART_NAMES};
     const banners = ${FIND_BANNERS};
     const visible = (el) => (el.checkVisibility ? el.checkVisibility({ visibilityProperty: true }) : el.getClientRects().length > 0);
     // The paragraphs: the text of each block element, without the blocks inside it.
@@ -207,6 +217,92 @@ export const FULLER_TEXT_FN = `((article) => {
     if (now.length < kept.length + lost / 2) return null;
     return { text: text.replace(/\\n{3,}/g, '\\n\\n').trim(), lost };
   } catch (e) { return null; }
+})`;
+
+// Adds to a text of the page the beginning of the content when it is missing: what is between the main title and the point
+// where the text starts (rating, price, author, date, summary). It is often a box of its own, made of short lines, and
+// both Readability and FULLER_TEXT_FN leave it out. Nothing is added when the title or that point are not certain, or
+// when what is between them is too long to be only the beginning.
+export const ADD_LEAD_FN = `((read) => {
+  try {
+    const flat = (t) => (t || '').replace(/\\s+/g, '').toLowerCase();
+    const visible = (el) => (el.checkVisibility ? el.checkVisibility({ visibilityProperty: true }) : el.getClientRects().length > 0);
+    const banners = ${FIND_BANNERS};
+    const apartTags = ${APART_TAGS};
+    const apartNames = ${APART_NAMES};
+    const named = (el) => apartNames.test(el.id + ' ' + (el.getAttribute('class') || ''));
+    const isApart = (el) => el.matches(apartTags.replace('header, ', '')) || named(el) || banners.some((b) => b.el === el);
+    // The main title: the one that the title of the page repeats, or the only one. Not the name of the site, which is a
+    // link to its home page.
+    const outside = 'nav, aside, footer, dialog, [role="navigation"], [role="complementary"], [role="contentinfo"], [role="dialog"]';
+    const logo = (h) => { const a = h.closest('a') || h.querySelector('a'); return !!a && /^\\/([a-z]{2}([-_][a-z]{2})?\\/?)?$/i.test(a.pathname); };
+    const titles = (sel) => [...document.querySelectorAll(sel)].filter((h) => flat(h.innerText).length > 2 && visible(h) && !h.closest(outside) && !logo(h) && !banners.some((b) => b.el.contains(h)));
+    const inTitle = (list) => list.filter((h) => flat(document.title).includes(flat(h.innerText))).sort((a, b) => flat(b.innerText).length - flat(a.innerText).length)[0];
+    const h1 = titles('h1');
+    const title = inTitle(h1) || (h1.length === 1 ? h1[0] : h1.length ? null : inTitle(titles('h2, [role="heading"], [itemprop="name"], [itemprop="headline"]')));
+    if (!title) return read;
+    // Where the text starts in the page: its first characters are looked for among the texts of the page.
+    const nodes = [];
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode, t = flat(node.data);
+      if (t && !node.parentElement.closest('script, style, template, noscript')) nodes.push({ node, t });
+    }
+    const kept = flat(read);
+    const joined = (list) => ({ list, all: list.map((n) => n.t).join('') });
+    // The hidden texts can break the sequence: without them only when needed, because it takes longer.
+    let every = null, shown = null;
+    const sources = [() => (every ||= joined(nodes)), () => (shown ||= joined(nodes.filter((n) => visible(n.node.parentElement))))];
+    // When the first line is not found (a word left out in the middle is enough), the next ones are tried.
+    let found = null, before = 0;
+    for (const line of read.split('\\n').map(flat).filter(Boolean).slice(0, 15)) {
+      for (const size of [120, 60, 30]) for (const source of sources) {
+        const at = found || kept.length - before < size ? -1 : source().all.indexOf(kept.slice(before, before + size));
+        if (at < 0) continue;
+        let sum = 0;
+        found = { list: source().list, i: source().list.findIndex((n) => (sum += n.t.length) > at) };
+      }
+      if (found) break;
+      before += line.length;
+    }
+    if (!found) return read;
+    // The lines passed over are already in the text: the start is where they begin.
+    let start = found.list[found.i].node;
+    for (let i = found.i - 1, gap = 0; before && i >= 0 && gap < 100; i--) {
+      const { node, t } = found.list[i];
+      if (t.length > 3 && kept.slice(0, before).includes(t)) { start = node; gap = 0; } else gap += t.length;
+      if (title.contains(node)) break;
+    }
+    if (title.contains(start) || !(title.compareDocumentPosition(start) & Node.DOCUMENT_POSITION_FOLLOWING)) return read;
+    // What is between them, without menus, sidebars, buttons and lists of links.
+    const text = (n) => {
+      if (n.nodeType === 3) return n.data.replace(/\\s+/g, ' ').trim();
+      if (n.nodeType !== 1 || isApart(n)) return '';
+      const noBox = getComputedStyle(n).display === 'contents'; // not visible by itself, but its children are
+      if (!noBox && !visible(n)) return '';
+      const inner = noBox || [...n.querySelectorAll('*')].some(isApart);
+      return inner ? [...n.childNodes].map(text).filter(Boolean).join('\\n') : (n.innerText || '').trim();
+    };
+    const isLinks = (n) => {
+      const size = flat(n.textContent).length;
+      return n.nodeType === 1 && size >= 100 && [...n.querySelectorAll('a')].reduce((sum, a) => sum + flat(a.textContent).length, 0) >= size * 0.7;
+    };
+    const parts = [];
+    const add = (n) => { const t = isLinks(n) ? '' : text(n); if (t) parts.push(t); };
+    let at = title;
+    for (;;) {
+      while (!at.nextSibling) at = at.parentNode;
+      at = at.nextSibling;
+      if (at.contains(start)) break;
+      add(at);
+    }
+    while (at !== start) for (const c of at.childNodes) { if (c.contains(start)) { at = c; break; } add(c); }
+    const lead = parts.join('\\n').replace(/\\n{3,}/g, '\\n\\n');
+    const size = flat(lead).length;
+    // A few characters are not worth it, unless they are the names of the columns of a table.
+    if (!size || (size < 20 && !start.parentElement.closest('tbody')) || size > 3000) return read;
+    return title.innerText.trim() + '\\n' + lead + '\\n\\n' + read;
+  } catch (e) { return read; }
 })`;
 
 // A user expression (--expr) wrapped so that DOM elements come back as their text, wherever they are in the
@@ -361,14 +457,67 @@ export const ARTICLE_TEXT_FN = `((root) => {
     }
   }
   // Breaks are marked first and written at the end, so that two blocks in a row do not add up to an empty line:
-  // \\x01 new line, \\x02 empty line, \\x03 <br>. Code keeps its spaces and line breaks.
+  // \\x01 new line, \\x02 empty line, \\x03 <br>, \\x04 next column. Code keeps its spaces and line breaks.
   const code = [];
   const out = [];
+  // Tables: one line per row, and every value in its column, also after an empty cell or one that spans more columns or
+  // rows. Columns without any text are left out. The lines of a short cell are divided by " / "; a long cell, or one that is
+  // alone in its row, keeps them.
+  const cellText = (cell) => {
+    if (drop.has(cell)) return '';
+    const start = out.length;
+    cell.childNodes.forEach(walk);
+    return out.splice(start).join('').replace(/^[\\s\\x01-\\x03]+|[\\s\\x01-\\x03]+$/g, '');
+  };
+  const oneLine = (t) => (t.length > 300 || [...t.matchAll(/\\0(\\d+)\\0/g)].some((m) => code[m[1]].includes('\\n')) ? t
+    : t.replace(/[\\s\\x01-\\x03]+/g, (m) => (/[\\x01-\\x03]/.test(m) ? ' / ' : ' ')));
+  const tableOf = (tr) => tr.closest('table') || root; // Readability can return rows without their table
+  const tables = new Map();
+  const rowsOf = (table) => {
+    if (tables.has(table)) return tables.get(table);
+    const lines = new Map();
+    tables.set(table, lines);
+    const rows = [...table.querySelectorAll('tr')].filter((tr) => tableOf(tr) === table);
+    const cells = rows.map((tr) => [...tr.children].filter((c) => /^T[DH]$/.test(c.tagName)));
+    // A table that only gives the page its layout: it holds other tables, or most of its text is in one cell.
+    const sizes = cells.flat().map((c) => (c.querySelector('table') ? Infinity : flat(c.textContent).length));
+    const most = sizes.reduce((a, b) => Math.max(a, b), 0);
+    if (most > 1000 && most * 2 >= sizes.reduce((a, b) => a + b, 0)) return lines;
+    let taken = []; // for each column, the rows still covered by a cell above
+    const grid = cells.map((list, i) => {
+      if (rows[i].parentElement !== rows[i - 1]?.parentElement) taken = [];
+      let col = 0;
+      const line = list.map((cell) => {
+        while (taken[col] > 0) col++;
+        const at = { col, wide: cell.colSpan || 1, text: cellText(cell) };
+        for (; col < at.col + at.wide; col++) taken[col] = cell.rowSpan || Infinity;
+        return at;
+      });
+      taken = taken.map((n) => n - 1);
+      return line.filter((c) => c.text);
+    });
+    // Without their table, the row with the names of the columns can be elsewhere: every column stays.
+    const alone = table === root && root.tagName !== 'TABLE';
+    const columns = new Set(grid.flatMap((line) => line.flatMap((c) => (alone ? Array.from({ length: c.col + c.wide }, (_, i) => i) : c.wide === 1 ? [c.col] : []))));
+    for (const c of grid.flat().filter((c) => c.wide > 1)) {
+      const own = Array.from({ length: c.wide }, (_, i) => c.col + i).find((n) => columns.has(n));
+      if (own === undefined) columns.add(c.col); else c.col = own;
+    }
+    const place = new Map([...columns].sort((a, b) => a - b).map((n, i) => [n, i]));
+    grid.forEach((line, i) => {
+      const values = [];
+      for (const c of line) values[place.get(c.col)] = [values[place.get(c.col)], line.length > 1 ? oneLine(c.text) : c.text].filter(Boolean).join(' ');
+      if (cells[i].length) lines.set(rows[i], Array.from(values, (v) => v || '').join('\\x04'));
+    });
+    return lines;
+  };
   const walk = (node) => {
     if (node.nodeType === 3) { out.push(node.data.replace(/\\s+/g, ' ')); return; }
     if (node.nodeType !== 1 || drop.has(node) || skipped.test(node.tagName)) return;
     const tag = node.tagName;
     if (tag === 'BR') { out.push('\\x03'); return; }
+    const row = tag === 'TR' ? rowsOf(tableOf(node)).get(node) : undefined;
+    if (row !== undefined) { out.push('\\x01' + row + '\\x01'); return; }
     const edge = spaced.test(tag) ? '\\x02' : blockTag.test(tag) ? '\\x01' : '';
     if (tag === 'PRE' || (tag === 'CODE' && node.textContent.trim().includes('\\n'))) {
       const copy = node.cloneNode(true);
@@ -383,6 +532,7 @@ export const ARTICLE_TEXT_FN = `((root) => {
   };
   walk(root);
   const text = out.join('').replace(/[ \\t\\x01-\\x03]+/g, (m) => (/\\x02|\\x03[^\\x03]*\\x03/.test(m) ? '\\n\\n' : /[\\x01\\x03]/.test(m) ? '\\n' : m.includes('\\t') ? '\\t' : ' ')).trim()
+    .replace(/\\x04/g, '\\t')
     .replace(/\\0(\\d+)\\0/g, (m, i) => code[i]);
   return { text, own };
 })`;

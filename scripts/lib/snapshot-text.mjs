@@ -37,20 +37,31 @@ function parseLine(line) {
   };
 }
 
+const CELL = new Set(['cell', 'gridcell', 'columnheader', 'rowheader']);
+
 const flat = (t) => t.replace(/\s+/g, '').toLowerCase();
 
 function lines(node) {
   if (node.role.startsWith('/')) return [];
-  let inner = node.children.flatMap(lines);
+  const parts = node.children.map(lines);
+  let inner = parts.flat();
   if (node.value) inner.unshift(node.value);
-  if (node.role === 'row' && inner.length) inner = [inner.join('\t')];
+  const words = flat(inner.join(''));
+  // A row is one line. An empty cell counts too, or the next values would move to another column; the lines of a short
+  // cell are divided by " / ".
+  if (node.role === 'row' && inner.length && node.children.some((c) => CELL.has(c.role))) {
+    const values = parts.filter((cell, i) => cell.length || CELL.has(node.children[i].role))
+      .map((cell) => cell.join(cell.join('').length > 300 ? '\n' : ' / '));
+    if (node.value) values.unshift(node.value);
+    inner = [values.join('\t').replace(/\t+$/, '')];
+  } else if (node.role === 'row' && inner.length) inner = [inner.join('\t')];
   else if (ONE_LINE.has(node.role) && node.children.every((c) => INLINE.has(c.role) || c.role.startsWith('/'))) {
     const text = inner.join(' ').replace(/ ([,.;:!?)])/g, '$1');
     inner = text ? [text] : [];
   }
   // The name of an element is usually the text of what it contains: it is not repeated. The name of an
   // iframe is only its technical name or its host.
-  if (node.name && node.role !== 'iframe' && !flat(inner.join('')).includes(flat(node.name))) inner.unshift(node.name);
+  if (node.name && node.role !== 'iframe' && !words.includes(flat(node.name))) inner.unshift(node.name);
   return inner;
 }
 
