@@ -1,336 +1,254 @@
-# browser-search
+<p align="center">
+  <img src="../img/logoMedium-browser-search.png" alt="browser-search logo" width="340">
+</p>
+
+<h1 align="center">browser-search</h1>
 
 <p align="center">
-  <img src="../img/logoLarge-browser-search.png" alt="browser-search logo" width="80%">
+  <b>Permite que tu agente de IA busque en la web y lea las páginas que encuentra, incluidas muchas que bloquean a los bots.</b><br>
+  Gratis, en tu propio equipo, sin claves de API.
 </p>
 
 <p align="center">
   <a href="https://github.com/Johell1NS/browser-search/releases"><img src="https://img.shields.io/github/v/release/Johell1NS/browser-search" alt="Release"></a>
-  <a href="https://github.com/Johell1NS/browser-search"><img src="https://img.shields.io/github/stars/Johell1NS/browser-search" alt="GitHub stars"></a>
-  <a href="https://github.com/Johell1NS/browser-search/issues"><img src="https://img.shields.io/github/issues/Johell1NS/browser-search" alt="GitHub issues"></a>
+  <a href="https://github.com/Johell1NS/browser-search/stargazers"><img src="https://img.shields.io/github/stars/Johell1NS/browser-search" alt="GitHub stars"></a>
   <a href="../LICENSE"><img src="https://img.shields.io/github/license/Johell1NS/browser-search" alt="License: MIT"></a>
   <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-%3E%3D20.19-brightgreen" alt="Node.js >=20.19"></a>
-  <a href="https://github.com/Johell1NS/browser-search/discussions"><img src="https://img.shields.io/badge/Discussions-GitHub-333333?logo=github&logoColor=white" alt="Discussions"></a>
-  <a href="https://x.com/Johell1NS"><img src="https://img.shields.io/badge/-Follow%20updates-333333?logo=x" alt="Follow updates"></a>
 </p>
 
-> **Una skill para agentes de IA.** OpenCode, Claude Code, Cursor, OpenClaw y más. Busca en la web con SearXNG, navega con Camofox, evade protecciones con CloakBrowser. **Antialucinación por diseño.** Todo autoalojado, gratuito, sin límites.
+<p align="center">
+  Funciona con OpenCode, Claude Code, Cursor, GitHub Copilot, OpenClaw y otros agentes compatibles con skills.
+</p>
 
-## Por qué existe
+<p align="center"><a href="../README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <b>Español</b> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.fr.md">Français</a> · <a href="README.de.md">Deutsch</a> · <a href="README.ru.md">Русский</a> · <a href="README.ar.md">العربية</a> · <a href="README.hi.md">हिन्दी</a> · <a href="README.it.md">Italiano</a></p>
 
-Hoy en día, un agente de IA que intenta navegar la web es como un **ladrón con pasamontañas** merodeando en una academia de policía. Las protecciones del sitio lo bloquean, lo desafían, lo rechazan.
+## Míralo en acción
 
-👮 browser-search da la vuelta a la situación: tu agente deja de ser el ladrón y se convierte en el **jefe de policía**. No más intentos torpes de acceso. Atraviesa cada puerta porque tiene las herramientas adecuadas. SearXNG para buscar, Camofox para navegar, CloakBrowser cuando el juego se pone difícil.
-
-La skill impone el uso exclusivo de scripts deterministas. Esto **elimina las alucinaciones del modelo**, incluso con los modelos más baratos. Las 3 herramientas se describen en lenguaje natural, pero la ejecución es rígida: el modelo no puede equivocar el comando ni malinterpretar el resultado. El resultado es un **éxito garantizado en cada consulta**: la skill y sus scripts deterministas guían al modelo a escudriñar la web hasta encontrar la respuesta.
-
-1. **[SearXNG](https://github.com/searxng/searxng)** — metabuscador para la fase de búsqueda (multifuente, JSON)
-2. **[Camofox](https://github.com/jo-inc/camofox-browser)** — navegador accesible vía API REST para sitios estándar
-3. **[CloakBrowser](https://github.com/cloakhq/cloakbrowser)** — navegador sigiloso para sitios protegidos contra bots
-
-El flujo típico: el agente primero busca con SearXNG, luego navega los resultados con Camofox (o CloakBrowser si el sitio está protegido).
-
-## Beneficios
-
-- **100% gratuito, autoalojado, sin límites.** Sin claves API que comprar, sin suscripciones, sin límites de tasa. Todo se ejecuta en tu máquina, Docker y npm. Uso ilimitado, costo cero.
-
-- **Ligero, funciona en cualquier lugar.** Construido y probado en una Raspberry Pi — si funciona allí, funciona en todas partes. Consumo mínimo de recursos, sin necesidad de infraestructura pesada, funciona 24/7 en hardware de bajo consumo.
-
-- **Búsqueda + navegación en un solo kit.** Sin necesidad de integración manual. La búsqueda y la navegación son dos fases distintas, ambas cubiertas.
-
-- **Escalado automático de navegación.** Si Camofox es bloqueado por Cloudflare/Akamai, el agente cambia automáticamente a CloakBrowser.
-
-- **Rendimiento inteligente.** SearXNG para la fase de búsqueda (milisegundos). Camofox y CloakBrowser solo se usan para navegar los sitios que realmente lo necesitan.
-
-- **Selección automática del agente.** El agente de IA decide qué herramienta usar: SearXNG para la búsqueda inicial, Camofox para navegar, CloakBrowser si el sitio está protegido. Cero intervención humana.
-
-- **Antialucinación por diseño.** El modo de investigación profunda de la skill impone un flujo "primero busca, luego responde": el agente debe verificar cada afirmación factual contra fuentes web en vivo, cotejar múltiples fuentes y nunca adivinar. No más respuestas inventadas.
-
-- **Totalmente personalizable.** La SKILL.md es texto plano. Puedes editar las reglas principales, añadir las tuyas, eliminar lo que no necesites. Adáptala a tu flujo de trabajo, tu equipo, tus estándares.
-
-- **Sigilo nativo.** CloakBrowser detecta automáticamente los desafíos de Cloudflare, Akamai, DataDome, Imperva, PerimeterX y DDoS-Guard, y espera a que se resuelvan antes de extraer contenido.
-
-- **Funciona con cualquier agente.** La SKILL.md está escrita para OpenCode, pero la lógica es idéntica para cualquier agente de IA. El mismo README, el mismo package.json, todo funciona en todas partes. Solo dile a tu agente que convierta la skill para su entorno.
-
-## Por qué es diferente
-
-La mayoría de las herramientas web para agentes de IA se detienen donde empieza el muro: cuando un sitio lanza un desafío de Cloudflare o Akamai, devuelven un error y el agente se rinde. browser-search está diseñado para atravesarlo.
-
-- **Búsqueda → navegación → bypass en una sola skill.** Sin integración manual, sin coste por consulta, sin API keys que comprar.
-- **Escalada de tres niveles.** SearXNG para búsquedas en milisegundos, Camofox para el ~90% de sitios estándar, CloakBrowser cuando el sitio lo pone difícil — automáticamente, sin intervención humana.
-- **Resultados anti-bot probados.** CloakBrowser aplica 58 parches a nivel de código fuente C++ y obtiene 0.9 en reCAPTCHA v3 (nivel humano, verificado en servidor), superando Cloudflare, Turnstile, DataDome, Akamai, Imperva, PerimeterX y DDoS-Guard — donde otras herramientas solo devuelven `blocked_by_challenge`.
-- **Gratis, privado, autoalojado.** SearXNG, Camofox y CloakBrowser corren todos en tu máquina. Coste cero, ilimitado, nada medido.
-
-Donde otras herramientas se rinden, browser-search sigue adelante.
-
-## 🏆 Estado del arte
-
-Estas tres herramientas fueron elegidas porque representan el estado del arte actual disponible hoy. Una skill como esta está diseñada para evolucionar: cuando surjan mejores herramientas, basta con actualizar la SKILL.md para reemplazarlas. 🔄
-
-⭐ **Marca la estrella del repo y sigue** para mantenerte al día sobre nuevas herramientas, mejoras del flujo y actualizaciones de la orquestación. 🚀
-
-## Arquitectura
-
-```
-┌─────────────────────────────────────────────────────────┐
-│                    browser-search                        │
-│                                                         │
-│  ┌──────────────┐                                       │
-│  │   Búsqueda   │                                       │
-│  │               │                                       │
-│  │  SearXNG      │  motores de búsqueda → URLs          │
-│  │  (Docker)     │  resultados JSON, rápido             │
-│  │  :8080        │                                       │
-│  └──────────────┘                                       │
-│         │                                                │
-│         │ resultados listos → navegar                    │
-│         ↓                                                │
-│  ┌─────────────────────────────────────┐                │
-│  │          Navegación                  │                │
-│  │                                      │                │
-│  │  ┌──────────────┐                   │                │
-│  │  │   Camofox    │  navegador + REST │                │
-│  │  │  (Docker)    │  JS, clic, eval   │                │
-│  │  │  :9377       │                   │                │
-│  │  └──────┬───────┘                   │                │
-│  │         │                           │                │
-│  │         │ si está bloqueado         │                │
-│  │         ↓                           │                │
-│  │  ┌──────────────┐                   │                │
-│  │  │ CloakBrowser │  Chromium sigiloso│                │
-│  │  │   (npm)      │  anti-bot, proxy  │                │
-│  │  └──────────────┘                   │                │
-│  └─────────────────────────────────────┘                │
-└─────────────────────────────────────────────────────────┘
-```
-
-## Cómo funciona
-
-### Fase 1 — Búsqueda con SearXNG
-
-Contenedor Docker en `localhost:8080`. Metabuscador que consulta Google, Wikipedia, Bing, DuckDuckGo y muchos otros simultáneamente. Salida JSON con títulos, fragmentos y URLs.
-
-**Ejemplo:**
+El primer navegador no obtuvo respuesta de Stack Overflow, así que el script pasó al navegador stealth en la misma llamada:
 
 ```bash
-node scripts/searxng/searxng.mjs search "largest llm benchmark 2026"
+node scripts/smart-extract.mjs "https://stackoverflow.com/questions/11227809/..."
 ```
 
-El agente ahora tiene una lista de URLs para visitar y decide autónomamente si navegarlas con Camofox o CloakBrowser según el sitio.
-
-### Fase 2 — Navegación con Camofox
-
-Contenedor Docker en `localhost:9377`. Expone un navegador Firefox completo a través de una API REST. El agente puede crear pestañas, navegar, hacer clic, desplazarse, ejecutar JavaScript arbitrario y estructurar datos.
-
-**Incluye:** Readability.js de Mozilla para extraer artículos limpios, eliminando navegación, barra lateral y anuncios (~70% de ahorro de tokens).
-
-**Comandos principales:**
-
-```bash
-# Single-URL extraction (Readability.js, auto-fallback to snapshot)
-node scripts/camofox/camofox.mjs readability "https://example.com"
-
-# JavaScript evaluation
-node scripts/camofox/camofox.mjs evaluate "https://example.com" "document.title"
-
-# Accessibility snapshot
-node scripts/camofox/camofox.mjs snapshot "https://example.com"
+```jsonc
+// salida real, abreviada
+{
+  "mode": "full-auto",
+  "escalated": 1,
+  "results": [{
+    "ok": true,
+    "source": "cloak",
+    "chars": 92598,
+    "content": "25 Answers … You are a victim of branch prediction fail. …",
+    "steps": [
+      { "tool": "camofox-readability", "ok": false, "reason": "timeout after 35000 ms" },
+      { "tool": "cloak", "ok": true }
+    ]
+  }]
+}
 ```
 
-### Fase 3 — Navegación con CloakBrowser (cuando Camofox no es suficiente)
+Nunca escribes estos comandos: haces una pregunta y el agente los ejecuta.
 
-Paquete npm basado en Playwright + `cloakbrowser`. Lanza un navegador Chromium con huella digital avanzada para eludir Cloudflare, Akamai, DataDome y otros sistemas anti-bot. Detección automática de desafíos con espera y reintento.
+⭐ **¿Te resulta útil? Una estrella ayuda a que otras personas lo encuentren.**
 
-**Scripts disponibles:**
+## Primeros pasos
 
-- `cloak-fetch.mjs` — fetch universal con detección de desafíos
-- `cloak-script.mjs` — ejecución de scripts Playwright personalizados
+Necesitas **Docker**, **Node.js** (22.20 o superior para `npx skills`, o 20.19 o superior [clonando el repositorio](#install-without-npx-skills)) y unos 5 GB de espacio en disco.
 
-**Ejemplo:**
-
-```bash
-node scripts/cloak/cloak-fetch.mjs "https://protected-site.com"
-node scripts/cloak/cloak-fetch.mjs "https://protected-site.com" --proxy socks5://... --geoip
-
-# Markdown output (requires: pip install markitdown)
-node scripts/cloak/cloak-fetch.mjs "https://example.com" --format markdown
-```
-
-> **Nota de versión:** browser-search fija CloakBrowser `^0.6.3` y Playwright Core `1.64.1`. CloakBrowser 0.6 requiere Node.js 20.19+ o 22.12+. La skill usa el binario gratuito de CloakBrowser (Chromium 146; 145 en macOS), que no necesita clave de licencia; las actualizaciones del wrapper (soporte Linux arm64, descarga del binario más segura, fingerprint estable por perfil persistente, acciones humanizadas más fiables) también se aplican a él. No actualices CloakBrowser más allá de 0.6: desde 0.7 cada inicio necesita una clave de licencia (una clave gratuita, por correo electrónico, permite una sola sesión concurrente; más sesiones requieren un plan Pro de pago). Por eso la skill oculta el aviso "Update available" de CloakBrowser, y `scripts/check.sh` avisa si hay instalada una versión más reciente.
-
-## Por qué tanto Camofox como CloakBrowser?
-
-Porque la velocidad y el sigilo son un compromiso, y la herramienta adecuada depende del sitio.
-
-**Camofox — rápido, estructurado, persistente.**
-Camofox envuelve a Camoufox (un fork de Firefox a nivel C++) en una API REST con un navegador siempre caliente. Después de un arranque en frío de ~1-3s, cada solicitud es casi instantánea. Sus instantáneas de accesibilidad son ~90% más pequeñas que el HTML bruto, con referencias de elementos estables (e1, e2, ...) para una interacción fiable. Maneja ~90% de los sitios que no usan protección anti-bot avanzada: artículos, documentos, motores de búsqueda, páginas web estándar.
-
-**CloakBrowser — sigiloso, anti-bot, bajo demanda.**
-CloakBrowser lanza una nueva instancia de Chromium por solicitud (~1-3s de arranque cada vez). Utiliza huella digital avanzada, soporte de proxy, geoip y detección automática de desafíos para eludir Cloudflare, Akamai, DataDome, Imperva, PerimeterX y DDoS-Guard. Es el último recurso para el ~10% de los sitios que bloquean a Camofox.
-
-**Números del mundo real:**
-
-| Herramienta | Cloudflare estándar | Cloudflare Turnstile | DataDome |
-|---|---|---|---|
-| **Camoufox** (motor de Camofox) | hasta **~92%** [¹] | **~65-78%** [¹] | **60-75%** [¹] |
-| **Playwright Stealth** | ~70-80% [¹] | ~40-55% [¹] | ~30-50% [¹] |
-
-- **CloakBrowser** aplica **58 parches a nivel de código fuente C++** y obtiene **0.9 reCAPTCHA v3** (nivel humano, verificado por servidor), superando todas las pruebas anti-bot principales, incluyendo Cloudflare Turnstile y FingerprintJS [²]
-- **Camofox** arranque en frío: **~1-3s** (una vez, luego ~0ms por solicitud vía API REST caliente) [³]
-- **Playwright/Chromium** arranque en frío: **~0.5-6s** (cada lanzamiento, varía según el entorno) [⁴]
-
-Camofox maneja la ruta rápida. CloakBrowser maneja los casos extremos. Juntos cubren toda la web sin huecos. El agente decide cuál usar.
-
-### Fuentes
-
-¹ "Camoufox Vs Playwright Stealth: Complete Comparison & Alternatives (2026)" — [blog.send.win](https://blog.send.win/camoufox-vs-playwright-stealth-complete-comparison-alternatives-2026/)
-² CloakBrowser README — [github.com/cloakhq/cloakbrowser](https://github.com/cloakhq/cloakbrowser)
-³ camoufox-pi README (cold start comparison) — [github.com/MonsieurBarti/camoufox-pi](https://github.com/MonsieurBarti/camoufox-pi)
-⁴ Playwright issue #4345 (launch time variability) — [github.com/microsoft/playwright/issues/4345](https://github.com/microsoft/playwright/issues/4345)
-
-## Instalación
-
-### Paso 1 — Instalar la skill
-
-Instala la definición de la skill en tu agente de IA con un solo comando:
+**1. Añade la skill a tu agente:**
 
 ```bash
 npx skills add Johell1NS/browser-search
 ```
 
-> **Required after `npx skills add`:** CloakBrowser is an npm dependency (`cloakbrowser` + `playwright-core`). The `skills` installer does **not** run `npm install` automatically. You must run it manually inside the skill directory:
->
-> ```bash
-> # Find your skill directory (OpenCode example):
-> #   ~/.config/opencode/skills/browser-search
-> #   or .agents/skills/browser-search  (project-local)
-> cd ~/.config/opencode/skills/browser-search
-> npm install
-> node -e "import('cloakbrowser').then(c=>c.ensureBinary())"
-> # Verify:
-> bash scripts/check.sh
-> ```
->
-> Without this, SearXNG and Camofox (Docker) work, but `smart-extract` -> CloakBrowser (`--fallback` / `full-auto`) will fail with `ERR_MODULE_NOT_FOUND: Cannot find package 'cloakbrowser'`.
+**2. Pega esto en tu agente**, que adapta la instalación a tu sistema:
 
-Funciona con más de 70 agentes de IA, incluyendo OpenCode, Claude Code, Cursor, GitHub Copilot y más.
+```text
+Configura la skill browser-search en este ordenador. Ya está instalada como skill: busca su carpeta y trabaja desde ahí.
 
-### Paso 2 — Configurar la infraestructura
+1. Lee SKILL.md y docker/setup.md.
+2. En la carpeta de la skill ejecuta `npm install` y después `node -e "import('cloakbrowser').then(c => c.ensureBinary())"`.
+3. Inicia SearXNG y Camofox con Docker como se describe en docker/setup.md, adaptando los comandos a mi sistema. Si ya están en marcha, úsalos. Publica sus puertos solo en 127.0.0.1 y activa la salida JSON en el settings.yml de SearXNG.
+4. Genera valores aleatorios para CAMOFOX_API_KEY y CAMOFOX_ADMIN_KEY. Pásalos al contenedor con un archivo .env y define los mismos valores como variables de entorno permanentes para los scripts. No los muestres.
+5. Ejecuta `bash scripts/check.sh` y corrige lo que indique, hasta que pasen todas las comprobaciones.
+6. Pruébala: haz una búsqueda con scripts/searxng/searxng.mjs, lee uno de los resultados con scripts/smart-extract.mjs y dime cómo ha ido.
+
+Pregúntame antes de modificar o eliminar un contenedor que ya exista.
+```
+
+**3. Pregunta algo:**
+
+> Busca en la web las limitaciones actuales de la replicación lógica de PostgreSQL y cita tus fuentes.
+
+No hay un `docker-compose.yml` listo para usar, y es a propósito: tu agente lee la guía y prepara la instalación adecuada para tu sistema operativo y tu hardware.
+
+## Qué obtiene tu agente
+
+- **Un solo comando para leer cualquier página.** Primero lo intenta Camofox. Las URL que no puede leer se reintentan con CloakBrowser, sin dejar ninguna decisión al agente.
+- **Más que páginas web.** PDF, feeds RSS y Atom, sitemaps, archivos JSON y CSV. Las 194 páginas de la [especificación HTTP](https://www.rfc-editor.org/rfc/rfc9110.pdf) llegan con una sola llamada.
+- **Muchos buscadores a la vez.** SearXNG los consulta juntos y marca los resultados encontrados por varios buscadores. Si alguno falla, la salida lo indica.
+- **Texto limpio.** Los menús, los anuncios y los avisos de cookies se eliminan cuando es posible, así el agente gasta menos tokens en ellos.
+- **Fallos visibles.** Una página que sigue bloqueada vuelve como `ok: false` con el motivo, así el agente no la confunde con el contenido.
+- **Reparación automática.** Si Camofox o SearXNG dejan de responder en tu equipo, los scripts los reinician y continúan.
+- **Respuestas basadas en fuentes.** La skill indica al agente que busque primero, compare varias fuentes y las cite. Esto reduce las respuestas inventadas, pero ninguna herramienta puede descartarlas.
+
+## Cómo funciona
+
+```text
+pregunta → SearXNG (busca) → Camofox (lee)
+  → CloakBrowser (solo si hay bloqueo) → respuesta con fuentes
+```
+
+| Herramienta | Función | Se ejecuta como |
+|---|---|---|
+| [SearXNG](https://github.com/searxng/searxng) | Encuentra páginas consultando muchos buscadores | Docker, puerto 8080 |
+| [Camofox](https://github.com/jo-inc/camofox-browser) | Lee la mayoría de las páginas con un navegador basado en Firefox que está siempre activo | Docker, puerto 9377 |
+| [CloakBrowser](https://github.com/CloakHQ/CloakBrowser) | Reintenta las páginas bloqueadas con un Chromium stealth, que se inicia solo cuando hace falta | Paquete npm |
+
+¿Por qué dos navegadores? Camofox permanece abierto y se ocupa de la mayoría de los sitios. CloakBrowser arranca desde cero cada vez, pero supera algunas protecciones que detienen a Camofox.
+
+Las reglas que sigue el agente están en [SKILL.md](../SKILL.md): texto plano que puedes editar.
+
+## Comparación
+
+| | browser-search | API externas de búsqueda y scraping | Lectura simple de páginas |
+|---|---|---|---|
+| Coste | Gratis, en tu hardware | Normalmente pago por uso | Gratis |
+| Clave de API | No | Normalmente | No |
+| Páginas creadas con JavaScript | Sí | Normalmente | No |
+| Páginas bloqueadas | Se reintentan con un navegador stealth | Depende del servicio | Devuelve el error |
+| Quién ve tus búsquedas | Los buscadores y los sitios | También el proveedor | El sitio |
+| Instalación | Docker, Node.js, unos 5 GB | Ninguna | Ninguna |
+
+Una API externa es mejor opción si haces scraping a gran escala o no puedes usar Docker.
+
+## Límites
+
+- **Algunos sitios siguen diciendo que no.** Las protecciones más estrictas pueden detener a ambos navegadores. El resultado depende del sitio y de tu dirección IP.
+- **Los buscadores pueden frenarte.** No hay una cuota, pero pueden suspender una dirección que envía demasiadas consultas. El script las espacia.
+- **Sin redes sociales.** Instagram, Facebook, TikTok, LinkedIn, X y Reddit exigen iniciar sesión o bloquean a los bots. El agente usa solo lo que muestran los resultados de búsqueda.
+- **Sin muros de pago ni inicios de sesión.** La skill no los elude.
+- **Sin descargas.** Lee páginas y archivos de texto. Los únicos archivos que guarda para ti son las capturas de pantalla que pidas.
+
+## Seguridad
+
+- **Mantenlo en local.** Publica los puertos de Docker solo en `127.0.0.1` y guarda las claves en variables de entorno o en un archivo `.env`, nunca en la línea de comandos.
+- **Tu red sigue siendo privada.** Ambos navegadores rechazan las direcciones de tu ordenador y de tu red local, incluso cuando un sitio web redirige a ellas. No se comprueban los enlaces pulsados en una pestaña abierta ni los scripts propios. Para leer tus páginas locales, define `BROWSER_SEARCH_ALLOW_LOCAL=1`.
+- **Scripts propios.** `cloak-script.mjs` limita las funciones del navegador que puede usar un script, pero no Node.js. Ejecuta solo scripts en los que confíes.
+- **Inyección de prompts.** Una página web puede contener texto escrito para engañar a un agente. Ten cuidado con los agentes que también pueden actuar sobre tus archivos o cuentas.
+- **El Chromium de CloakBrowser es propietario.** Es de uso gratuito y su suma de verificación se comprueba al descargarlo, pero su código fuente no es público.
+
+`bash scripts/audit.sh` comprueba tu instalación.
+
+## Referencia
+
+<details>
+<summary id="install-without-npx-skills"><b>Instalar sin <code>npx skills</code></b></summary>
+
+<br>
 
 ```bash
 git clone https://github.com/Johell1NS/browser-search
 cd browser-search
 npm install
-node -e "import('cloakbrowser').then(c=>c.ensureBinary())"
+node -e "import('cloakbrowser').then(c => c.ensureBinary())"
 ```
 
-CloakBrowser se instala con npm. SearXNG y Camofox requieren contenedores Docker separados — asegúrate de que estén ejecutándose antes de usar la skill.
+Después indica a tu agente el archivo `SKILL.md` y dale el prompt de [Primeros pasos](#primeros-pasos).
 
-Muestra este README a tu agente de IA para una instalación completa adaptada a tu entorno y plataforma.
+</details>
 
-browser-search no proporciona archivos docker-compose ni scripts de instalación específicos para cada plataforma. Tu agente de IA lee las referencias siguientes y adapta la configuración a tu sistema operativo, arquitectura y entorno automáticamente.
+<details>
+<summary><b>Error <code>Cannot find package 'cloakbrowser'</code></b></summary>
 
-**Resumen de servicios:**
+<br>
 
-| Servicio | Cómo | Referencia |
-|---|---|---|
-| SearXNG | Docker, `:8080` | [docs.searxng.org](https://docs.searxng.org/admin/installation-docker.html) |
-| Camofox | Docker, `:9377` | [github.com/jo-inc/camofox-browser](https://github.com/jo-inc/camofox-browser) |
-| CloakBrowser | npm (requires `npm install` in skill dir + `ensureBinary`) | `scripts/cloak/cloak-fetch.mjs` |
+`npx skills add` copia los archivos de la skill, pero no instala sus paquetes. En la carpeta de la skill ejecuta:
 
-**Configuración de SearXNG (obligatoria)**
+```bash
+npm install
+node -e "import('cloakbrowser').then(c => c.ensureBinary())"
+bash scripts/check.sh
+```
 
-La instalación por defecto de SearXNG tiene la salida JSON **desactivada**, y la skill la necesita: sin ella el script falla con `HTTP 403`. En el `settings.yml` de SearXNG (la carpeta `core-config` en la instalación Docker oficial) usa:
+</details>
+
+<details>
+<summary><b>Configuración de SearXNG (obligatoria)</b></summary>
+
+<br>
+
+La salida JSON de SearXNG está desactivada por defecto y, sin ella, el script falla con `HTTP 403`. En `settings.yml`:
 
 ```yaml
 use_default_settings: true
 server:
-  secret_key: "<random>"   # or set SEARXNG_SECRET
-  limiter: false           # local instance: the limiter would block the script's JSON requests
+  secret_key: "<random>"   # o define SEARXNG_SECRET
+  limiter: false           # instancia local: el limiter bloquearía las peticiones JSON del script
 search:
   formats: [html, json]
 ```
 
-- `use_default_settings: true` mantiene motores y valores por defecto alineados con el proyecto original en cada actualización. Para activar motores adicionales, añade entradas como `engines:` → `- name: seznam` con `disabled: false`.
-- Mantenlo local: enlaza SearXNG a `127.0.0.1` (`SEARXNG_HOST=127.0.0.1` en `.env`).
-- La skill **no necesita** Valkey/Redis (SearXNG lo usa solo para el limiter, que queda desactivado).
-- Si SearXNG no está en `http://127.0.0.1:8080`, define `SEARXNG_URL`.
+No hace falta Valkey/Redis. Más buscadores, tiempos de suspensión y opciones del contenedor en [docker/setup.md](../docker/setup.md).
 
-**Para el agente de IA — lee estos archivos:**
+</details>
 
-| Archivo | Qué contiene |
-|---|---|
-| `SKILL.md` | Skill completa: comandos, escalado, solución de problemas |
-| `scripts/cloak/cloak-fetch.mjs` | Uso de CloakBrowser CLI y todas las opciones |
-| `scripts/setup.sh` | Dependencias del sistema |
-| `scripts/check.sh` | Verificación post-instalación (sale con código 1 si un componente no funciona) |
-| `docker/setup.md` | Consejos de configuración Docker |
+<details>
+<summary><b>Variables de entorno</b></summary>
 
-**Nota:** `SKILL.md` está escrita para la sintaxis de **OpenCode** (`exec`, `node scripts`). Si tu agente usa un formato diferente (Claude Code, Cursor, etc.), léela y convierte los comandos a la sintaxis de tu agente antes de usar la skill.
+<br>
 
-## Variables de entorno
-
-| Variable | Requerida para | Por defecto |
+| Variable | Para qué sirve | Valor por defecto |
 |---|---|---|
 | `SEARXNG_URL` | SearXNG en otro host o puerto (URL base o `.../search`) | `http://127.0.0.1:8080` |
-| `CAMOFOX_API_KEY` | evaluate, session, cleanup en Camofox | — |
-| `CAMOFOX_ADMIN_KEY` | Endpoint stop de Camofox | — |
-| `CAMOFOX_ACCESS_KEY` | Camofox iniciado con `CAMOFOX_ACCESS_KEY` (protege todas las rutas excepto `/health`) | — |
 | `CAMOFOX_URL` | Camofox en otro host o puerto | `http://localhost:9377` |
-| `CAMOFOX_CONTAINER` | Contenedor reiniciado en la recuperación (solo Camofox local) | `camofox-browser` |
+| `CAMOFOX_API_KEY` | Ejecución de JavaScript, sesiones y limpieza en Camofox | ninguno |
+| `CAMOFOX_ADMIN_KEY` | Reinicio del navegador dentro de Camofox | ninguno |
+| `CAMOFOX_ACCESS_KEY` | Camofox iniciado con una clave de acceso, que protege todas las rutas excepto `/health` | ninguno |
+| `CAMOFOX_CONTAINER` | Contenedor que se reinicia durante una reparación (solo Camofox local) | `camofox-browser` |
+| `BROWSER_SEARCH_ALLOW_LOCAL` | `1` permite que el agente abra las páginas de tu ordenador y de tu red local | ninguno |
 
-## Qué NO hace esta skill
+</details>
 
-- **Redes sociales.** Instagram, Facebook, TikTok, LinkedIn y Twitter/X requieren inicio de sesión. `browser-search` no intenta navegarlas.
-- **Descargar archivos.** Es de solo lectura (excepto capturas de pantalla explícitas).
-- **Eludir muros de pago.** No evita sistemas de pago o inicio de sesión.
+<details>
+<summary><b>Por qué CloakBrowser se queda en la versión 0.6</b></summary>
 
-## Seguridad
+<br>
 
-browser-search incluye múltiples capas de protección de seguridad:
+A partir de la 0.7, cada inicio requiere una clave de licencia, y la clave gratuita permite una sola sesión a la vez. La versión 0.6 con su navegador gratuito (Chromium 146, 145 en macOS) no necesita clave. Es una versión más antigua, así que las protecciones más recientes pueden reconocerla con más facilidad. La skill oculta el aviso "Update available" y `scripts/check.sh` te avisa si hay instalada una versión más nueva.
 
-### Protecciones integradas
+</details>
 
-- **Prevención SSRF.** Las URLs se validan antes de la navegación — las IPs internas (`127.x`, `10.x`, `192.168.x`, `169.254.x`), los endpoints de metadatos en la nube y los TLD `.internal`/`.local` están bloqueados. La resolución DNS también se verifica para prevenir ataques de DNS rebinding.
-- **Sandbox de scripts.** Los scripts personalizados (`cloak-script.mjs`) se ejecutan en una sandbox que restringe la superficie de la API de Playwright (solo los métodos autorizados en `page`, `browser`, `context` son accesibles). Nota: las API de Node.js siguen disponibles — para un aislamiento completo se necesitaría un `vm.Context`. Usa `--unsafe` para omitir la sandbox y la protección SSRF.
-- **Protección contra path traversal.** Las rutas de `--script` deben estar dentro del directorio de la skill. Las rutas absolutas y la traversación con `../` están bloqueadas.
-- **Rate limiting.** 30 solicitudes/minuto por defecto para prevenir DoS accidentales o activación anti-bot (usa `--no-rate-limit` para deshabilitar).
-- **Nombres de archivo seguros.** Las capturas de pantalla usan UUID aleatorios en lugar de marcas de tiempo predecibles.
-- **Supresión de stack traces.** La salida de errores omite los stack traces por defecto. Usa `--verbose` para depuración.
+<details>
+<summary><b>¿Por qué una skill y no un servidor MCP?</b></summary>
 
-### Buenas prácticas
+<br>
 
-- **Claves API.** Usa variables de entorno (`$CAMOFOX_API_KEY`) o `--env-file` para Docker. Nunca pegues claves en la línea de comandos — aparecen en `ps aux` y el historial del shell.
-- **Enlace Docker.** Usa siempre el prefijo `127.0.0.1:` para el mapeo de puertos (`-p 127.0.0.1:9377:9377`). Nunca expongas en `0.0.0.0`.
-- **Codificación URL.** Los scripts deterministas manejan la codificación internamente. No se necesita escapado manual.
-- **Versiones fijas.** Las dependencias usan versiones exactas (sin rangos `^`) y `package-lock.json` para builds reproducibles.
+Un servidor MCP suele poner en el contexto del agente la descripción de todas sus herramientas desde el principio. Una skill añade solo su nombre y una breve descripción: las instrucciones completas se cargan cuando el agente las necesita. Además, es texto plano que puedes leer y editar, sin otro servidor que mantener en marcha.
 
-### Auditoría
+</details>
 
-Ejecuta `bash scripts/audit.sh` para verificar la postura de seguridad de tu instalación.
+<details>
+<summary><b>Archivos para tu agente</b></summary>
 
-### Riesgos residuales
+<br>
 
-- **Inyección de prompt.** Un agente de IA puede ser engañado para realizar acciones dañinas. Las herramientas mitigan el daño pero no pueden prevenir un agente completamente comprometido.
-- **Supply chain.** CloakBrowser descarga un binario de Chromium desde `cloakbrowser.dev`. El binario está verificado por SHA-256 pero es propietario.
-- **Automatización del navegador.** Cualquier herramienta con acceso al navegador tiene riesgos inherentes. Ejecuta en entornos aislados cuando sea posible.
+| Archivo | Contenido |
+|---|---|
+| [SKILL.md](../SKILL.md) | Reglas, comandos y opciones |
+| [docker/setup.md](../docker/setup.md) | Instalación con Docker, diagnóstico y actualizaciones |
+| [data/advanced-browsing-reference.md](../data/advanced-browsing-reference.md) | Capturas de pantalla, clics, sesiones, proxies |
+| [scripts/check.sh](../scripts/check.sh) | Comprobación general, termina con el código 1 si algo no funciona |
+
+Los comandos de `SKILL.md` empiezan por `exec`, como en OpenCode. Los demás agentes ejecutan la parte `node ...` en su propia shell.
+
+</details>
 
 ## Participa
 
-browser-search es open source y gratuito. Si te resulta útil:
-
-- ⭐ **Marca la estrella del repo** — ayuda a otros a descubrirlo
-- 🐛 **Abre un issue** — reporta errores o sugiere funciones
-- 🔀 **Envía un PR** — corrige, mejora, extiende
-- 💬 **Compártelo** — con tu equipo, en Reddit, Twitter, Discord
-- 🧠 **Adáptalo** — haz un fork, ajusta la SKILL.md, hazlo tuyo
-
-Cada contribución, por pequeña que sea, lo hace mejor.
-
-## FAQ
-
-Consulta [FAQ.md](../FAQ.md) para preguntas frecuentes sobre instalación, arquitectura, decisiones de diseño y problemas comunes.
+[Abre una issue](https://github.com/Johell1NS/browser-search/issues) por un error o un sitio que no funciona, pregunta en [Discussions](https://github.com/Johell1NS/browser-search/discussions) o envía una pull request. Novedades en [X](https://x.com/Johell1NS).
 
 ## Licencia
 
-MIT
+[MIT](../LICENSE). SearXNG, Camofox y CloakBrowser tienen sus propias licencias.

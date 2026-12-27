@@ -142,6 +142,15 @@ test('Blocked: IPv6 link-local', () => {
   assert.strictEqual(r.valid, false);
 });
 
+// Other ways to write the same addresses, and names without a domain
+for (const url of ['http://[::ffff:127.0.0.1]/', 'http://[::ffff:192.168.1.1]/', 'http://[::]/', 'http://2130706433/', 'http://0x7f.1/',
+  'http://localhost./', 'http://app.localhost:3000/', 'http://printer.local./', 'http://router/', 'http://searxng:8080/']) {
+  test(`Blocked: ${url}`, () => assert.strictEqual(validateUrl(url).valid, false));
+}
+for (const url of ['http://[::ffff:8.8.8.8]/', 'http://[2606:4700:4700::1111]/', 'http://8.8.8.8/', 'https://example.com./', 'https://localhost.example.com/']) {
+  test(`Valid: ${url}`, () => assert.strictEqual(validateUrl(url).valid, true));
+}
+
 // Invalid URL
 test('Blocked: invalid URL', () => {
   const r = validateUrl('not a url');

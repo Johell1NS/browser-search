@@ -8,6 +8,7 @@ import { splitEquals, unknownOption, wholeNumber } from './lib/args.mjs';
 import { eventSince, lockedByOthers, RUN_ID, serviceKey } from './lib/coordination.mjs';
 import { interstitialReason } from './lib/interstitial.mjs';
 import { snapshotToText } from './lib/snapshot-text.mjs';
+import { blockedUrl } from './cloak/lib/url-validation.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const activeChildren = new Set();
@@ -384,6 +385,11 @@ function isFileDownload(reason) {
   return /^file download: /.test(reason || '');
 }
 
+// The page redirects to this computer or to the local network (see url-validation.mjs): the other browser must not try.
+function isUrlBlocked(reason) {
+  return /^URL blocked: /.test(reason || '');
+}
+
 function isTimeoutStep(s) {
   return /timeout|timed out/i.test(s.reason || '');
 }
@@ -471,8 +477,8 @@ async function camofoxExpr(url, opts, ctx, steps, start) {
   let str = tryResult('camofox-evaluate', s1);
   if (str !== null) return finish(url, steps, start, ctx, { ok: true, content: str, chars: str.length, source: 'camofox-evaluate' });
 
-  // A file that Firefox downloads instead of showing: a second try would end the same way.
-  if (isFileDownload(s1.reason)) {
+  // A file that Firefox downloads instead of showing, or a refused address: a second try would end the same way.
+  if (isFileDownload(s1.reason) || isUrlBlocked(s1.reason)) {
     return finish(url, steps, start, ctx, { ok: false, content: null, chars: 0, source: 'camofox', reason: s1.reason, blocked: true });
   }
 
@@ -615,6 +621,7 @@ async function processCamofox(url, opts) {
     if (why) s.reason = ssl = why;
   }
   if (!r.ok && ssl) r.reason = ssl;
+  if (isUrlBlocked(r.reason)) r.final = true;
   if (!r.ok && current.some((s) => /camofox_stuck/.test(s.reason || ''))) {
     markCamofoxStuck('restart failed');
   } else if (!r.ok && opts.escalate && !camofoxProbed && current.some(isTimeoutStep)) {
@@ -778,8 +785,12 @@ async function main() {
     });
   }
   await Promise.all(opts.urls.map(async (u, i) => {
-    const type = results[i] ? null : await mediaType(u);
-    if (type) results[i] = mediaResult(u, type);
+    if (results[i]) return;
+    // Addresses of this computer and of the local network: no browser is started for them.
+    const blocked = await blockedUrl(u);
+    const type = blocked ? null : await mediaType(u);
+    if (blocked) results[i] = { url: u, ok: false, content: null, chars: 0, reason: blocked, steps: [] };
+    else if (type) results[i] = mediaResult(u, type);
   }));
   const todo = opts.urls.map((u, i) => ({ u, i })).filter(({ i }) => !results[i]);
 

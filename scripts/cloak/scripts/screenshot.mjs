@@ -3,19 +3,19 @@
 // Pass URL as second positional arg or via --url flag.
 
 import { randomUUID } from 'node:crypto';
-import { validateUrlWithDns } from '../lib/url-validation.mjs';
+import { blockedRedirect, blockedUrl, localAllowed } from '../lib/url-validation.mjs';
 import { passInterstitial } from '../../lib/interstitial.mjs';
 
 export default async ({ page }) => {
   const url = process.argv.find(a => a.startsWith('http')) || 'https://example.com';
 
-  // SSRF protection — use async DNS validation for DNS rebinding protection
-  const urlCheck = await validateUrlWithDns(url);
-  if (!urlCheck.valid) {
-    throw new Error(`URL blocked: ${urlCheck.reason}`);
-  }
+  // Addresses of this computer and of the local network are refused, also when a redirect leads there
+  const blocked = await blockedUrl(url);
+  if (blocked) throw new Error(blocked);
 
   await page.goto(url, { waitUntil: 'networkidle', timeout: 30000 });
+  const redirect = localAllowed() ? null : await blockedRedirect(url, page.url());
+  if (redirect) throw new Error(redirect);
   await page.waitForTimeout(1000);
   await passInterstitial((e) => page.evaluate(e), () => page.waitForTimeout(1000), 25000);
 

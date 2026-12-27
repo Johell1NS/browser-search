@@ -1,11 +1,10 @@
 // URL validation — anti-SSRF protection
 // Blocks internal IPs, link-local, metadata endpoints, and DNS rebinding
 
-import { resolve as dnsResolve, resolve6 } from 'node:dns';
-import { promisify } from 'node:util';
+import { lookup } from 'node:dns/promises';
 
-const resolveAsync = promisify(dnsResolve);
-const resolve6Async = promisify(resolve6);
+// The check runs before every page: without an answer in this time the browser is left to deal with the name.
+const DNS_TIMEOUT_MS = 3000;
 
 // RFC 1918 + special ranges
 const BLOCKED_RANGES = [
@@ -38,6 +37,7 @@ const BLOCKED_HOSTNAMES = new Set([
 
 // IPv6 blocked patterns
 const BLOCKED_IPV6_PATTERNS = [
+  /^::$/,            // unspecified
   /^::1$/,           // loopback
   /^fe80:/i,         // link-local
   /^fc/i, /^fd/i,    // unique local
@@ -59,7 +59,18 @@ function isInBlockedRange(ip) {
   return false;
 }
 
+// The IPv4 address inside an IPv6 one (::ffff:127.0.0.1, that the URL parser writes ::ffff:7f00:1), or null.
+function mappedIPv4(ip) {
+  const m = ip.match(/^::ffff:(?:([\d.]+)|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/i);
+  if (!m) return null;
+  if (m[1]) return m[1];
+  const [high, low] = [parseInt(m[2], 16), parseInt(m[3], 16)];
+  return [high >> 8, high & 255, low >> 8, low & 255].join('.');
+}
+
 function isBlockedIPv6(ip) {
+  const ipv4 = mappedIPv4(ip);
+  if (ipv4) return isInBlockedRange(ipv4);
   for (const pattern of BLOCKED_IPV6_PATTERNS) {
     if (pattern.test(ip)) return true;
   }
@@ -85,7 +96,8 @@ export function validateUrl(url) {
     return { valid: false, reason: `Blocked scheme: ${parsed.protocol}` };
   }
 
-  const hostname = parsed.hostname.toLowerCase();
+  // A final dot does not change the host ("localhost.").
+  const hostname = parsed.hostname.toLowerCase().replace(/\.$/, '');
 
   // Block empty hostname
   if (!hostname) {
@@ -98,7 +110,7 @@ export function validateUrl(url) {
   }
 
   // Block localhost
-  if (hostname === 'localhost' || hostname === 'localhost.') {
+  if (hostname === 'localhost' || hostname.endsWith('.localhost')) {
     return { valid: false, reason: 'Blocked hostname: localhost' };
   }
 
@@ -118,6 +130,11 @@ export function validateUrl(url) {
       return { valid: false, reason: `Blocked IPv6: ${ipv6}` };
     }
     return { valid: true };
+  }
+
+  // No website has a name without a dot: it is a computer or a container of the local network
+  if (!hostname.includes('.')) {
+    return { valid: false, reason: `Blocked hostname: ${hostname} is a local name` };
   }
 
   // Block common internal TLDs
@@ -148,26 +165,35 @@ export async function validateUrlWithDns(url) {
     return syncResult;
   }
 
-  // Resolve hostname to IP (both A and AAAA records) and check
-  try {
-    // Resolve A records (IPv4)
-    const aAddresses = await resolveAsync(hostname).catch(() => []);
-    for (const addr of aAddresses) {
-      if (isInBlockedRange(addr)) {
-        return { valid: false, reason: `DNS resolved to blocked IP: ${addr}` };
-      }
+  // The addresses (IPv4 and IPv6) as the system resolves them, hosts file included
+  let timer;
+  const addresses = await Promise.race([
+    lookup(hostname, { all: true }),
+    new Promise((resolve) => { timer = setTimeout(resolve, DNS_TIMEOUT_MS, []); }),
+  ]).catch(() => []); // unknown name: the browser will fail by itself
+  clearTimeout(timer);
+  for (const { address, family } of addresses) {
+    if (family === 6 ? isBlockedIPv6(address) : isInBlockedRange(address)) {
+      return { valid: false, reason: `DNS resolved to blocked IP: ${address}` };
     }
-    // Resolve AAAA records (IPv6)
-    const aaaaAddresses = await resolve6Async(hostname).catch(() => []);
-    for (const addr of aaaaAddresses) {
-      if (isBlockedIPv6(addr)) {
-        return { valid: false, reason: `DNS resolved to blocked IPv6: ${addr}` };
-      }
-    }
-  } catch {
-    // DNS resolution failed — let the browser handle it
-    // Don't block on DNS failure, the browser will fail gracefully
   }
 
   return { valid: true };
+}
+
+// Only the user decides to open the pages of this computer and of the local network. The second one is for scripts/__tests__.
+export const localAllowed = () => process.env.BROWSER_SEARCH_ALLOW_LOCAL === '1' || process.env.BROWSER_SEARCH_TEST_UNSAFE === '1';
+
+/** Why a URL must not be opened ("URL blocked: ..."), or null. */
+export async function blockedUrl(url) {
+  if (localAllowed()) return null;
+  const check = await validateUrlWithDns(url);
+  return check.valid ? null : `URL blocked: ${check.reason}`;
+}
+
+/** The same for the address where the page ended up, when a redirect took it to another host. */
+export async function blockedRedirect(from, to) {
+  if (!/^https?:/i.test(to || '') || !URL.canParse(to) || new URL(to).host === new URL(from).host) return null;
+  const why = await blockedUrl(to);
+  return why && `${why} (reached by a redirect)`;
 }
