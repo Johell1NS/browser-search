@@ -8,7 +8,9 @@ import { fileURLToPath } from 'node:url';
 
 const SCRIPT = fileURLToPath(new URL('../searxng.mjs', import.meta.url));
 
-// The query decides the answer: "slow" never comes, "bad" is refused, "down" is an error of SearXNG.
+// The query decides the answer: "slow" never comes, "bad" is refused, "down" is an error of SearXNG,
+// "zh-..." and "en-..." have snippets of the same number of characters, but of 3 bytes and of 1 byte each.
+const TEXT = { zh: '中', en: 'a' };
 async function run(...args) {
   const sent = [];
   const server = createServer((req, res) => {
@@ -19,7 +21,7 @@ async function run(...args) {
     const json = (status, body) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
     if (q === 'bad') return json(400, { error: 'Invalid value xx for parameter language' });
     if (q === 'down') return json(500, { error: 'boom' });
-    json(200, { results: Array.from({ length: 30 }, (_, i) => ({ title: q, url: `https://example.com/${q}/${i}`, content: '', engine: 'e', engines: ['e', 'f'] })) });
+    json(200, { results: Array.from({ length: 30 }, (_, i) => ({ title: q, url: `https://example.com/${q}/${i}`, content: (TEXT[q.split('-')[0]] || '').repeat(120), engine: 'e', engines: ['e', 'f'] })) });
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const env = { ...process.env, SEARXNG_URL: `http://127.0.0.1:${server.address().port}`, SEARXNG_QUERY_DELAY: '0', SEARXNG_TIMEOUT_MS: '1500' };
@@ -80,6 +82,17 @@ const TESTS = {
       assert.deepEqual(sent, [], args.join(' '));
       assert.match(out.error, reason);
     }
+  },
+  'without --limit the output is measured in bytes, as the shell tools do': async () => {
+    const zh = (await run(...queries('zh-1', 'zh-2', 'zh-3', 'zh-4'))).out;
+    const size = Buffer.byteLength(JSON.stringify(zh));
+    assert.ok(size <= 28000, `${size} bytes`);
+    for (const s of zh.searches) {
+      assert.ok(s.limited_to >= 5 && s.limited_to < 20, `limited_to ${s.limited_to}`);
+      assert.equal(s.results.length, s.limited_to);
+    }
+    const en = (await run(...queries('en-1', 'en-2', 'en-3', 'en-4'))).out;
+    assert.deepEqual(en.searches.map((s) => s.results.length), [20, 20, 20, 20]);
   },
   'good values are passed on': async () => {
     assert.equal((await run('q', '--limit', '0')).out.results.length, 30);
