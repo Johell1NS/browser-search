@@ -11,7 +11,7 @@ import { blockedRedirect, localAllowed, validateUrlWithDns } from './lib/url-val
 import { RateLimiter } from './lib/rate-limiter.mjs';
 import { acquireSession } from './lib/session.mjs';
 import { splitEquals, unknownOption, wholeNumber } from '../lib/args.mjs';
-import { ADD_LEAD_FN, ADD_PANELS_FN, ARTICLE_TEXT_FN, CLEAN_CLONE_EXPR, EMBEDDED_TEXT_EXPR, FULLER_TEXT_FN, MAIN_MIN_CHARS, MAIN_TEXT_EXPR, MAIN_WAIT_MS, ONLY_MENU_CHARS, PAGE_KIND_EXPR, PAGE_TEXT_EXPR, XML_PAGE_FN, domToText } from '../camofox/page-clone.mjs';
+import { ADD_LEAD_FN, ADD_PANELS_FN, ARTICLE_TEXT_FN, CLEAN_CLONE_EXPR, EMBEDDED_TEXT_EXPR, FULLER_TEXT_FN, MAIN_MIN_CHARS, MAIN_TEXT_EXPR, MAIN_WAIT_MS, ONLY_MENU_CHARS, PAGE_KIND_EXPR, PAGE_TEXT_EXPR, RESTORE_TABLES_FN, XML_PAGE_FN, domToText } from '../camofox/page-clone.mjs';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -319,7 +319,7 @@ async function extractReadability(page) {
   const expr =
     "try { if (window.trustedTypes && !trustedTypes.defaultPolicy) trustedTypes.createPolicy('default', { createHTML: (s) => s }); } catch (e) {}\n" +
     js +
-    `;(() => { const a = new Readability(${CLEAN_CLONE_EXPR}, { serializer: (el) => el }).parse(); const t = a && a.content ? ${ARTICLE_TEXT_FN}(a.content) : null; const add = (x) => ${ADD_PANELS_FN}(${ADD_LEAD_FN}(x)); const fuller = t && t.text ? ${FULLER_TEXT_FN}(a.textContent) : null; if (fuller) fuller.text = add(fuller.text);` +
+    `;(() => { const a = new Readability(${CLEAN_CLONE_EXPR}, { serializer: (el) => el }).parse(); const t = a && a.content ? ${ARTICLE_TEXT_FN}(${RESTORE_TABLES_FN}(a.content)) : null; const add = (x) => ${ADD_PANELS_FN}(${ADD_LEAD_FN}(x, a?.content)); const fuller = t && t.text ? ${FULLER_TEXT_FN}(a.content) : null; if (fuller) fuller.text = add(fuller.text);` +
     ' return t && t.text ? { title: a.title || null, text: fuller ? t.text : add(t.text), own: t.own, fuller, publishedTime: a.publishedTime || null, byline: a.byline || null } : null; })()';
   try { return await page.evaluate(expr); } catch { return null; }
 }
