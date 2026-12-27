@@ -6,7 +6,7 @@
 // v1.1.0 — Added per-origin sessions, WebRTC IP spoofing.
 
 import { resolve, dirname, sep } from 'path';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 import { realpath } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { createSandbox } from './lib/sandbox.mjs';
@@ -175,7 +175,8 @@ async function main() {
   let page = null;
 
   try {
-    const scriptModule = await import(opts.script);
+    // import() wants an address: on Windows a path (C:\...) is refused.
+    const scriptModule = await import(pathToFileURL(opts.script).href);
     const scriptFn = scriptModule.default;
     if (typeof scriptFn !== 'function') throw new Error(`Script ${opts.script} must export a default function`);
 
