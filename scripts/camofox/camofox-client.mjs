@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { markSeen, serviceKey } from "../lib/coordination.mjs";
 import { blockedRedirect, blockedUrl } from "../cloak/lib/url-validation.mjs";
-import { ADD_LEAD_FN, ADD_PANELS_FN, ARTICLE_TEXT_FN, CLEAN_CLONE_EXPR, EMBEDDED_TEXT_EXPR, FULLER_TEXT_FN, MAIN_MIN_CHARS, MAIN_TEXT_EXPR, PAGE_KIND_EXPR, PAGE_TEXT_EXPR } from "./page-clone.mjs";
+import { ADD_LEAD_FN, ADD_PANELS_FN, ARTICLE_TEXT_FN, CLEAN_CLONE_EXPR, EMBEDDED_TEXT_EXPR, FULLER_TEXT_FN, MAIN_MIN_CHARS, MAIN_TEXT_EXPR, PAGE_KIND_EXPR, PAGE_TEXT_EXPR, RESTORE_TABLES_FN } from "./page-clone.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -281,10 +281,10 @@ async function readability(tabId) {
     trustedTypesPolicy +
     js +
     `; var a = new Readability(${CLEAN_CLONE_EXPR}, { serializer: (el) => el }).parse();` +
-    `var article = a?.content ? ${ARTICLE_TEXT_FN}(a.content) : null;` +
+    `var article = a?.content ? ${ARTICLE_TEXT_FN}(${RESTORE_TABLES_FN}(a.content)) : null;` +
     `var pageChars = ${PAGE_TEXT_EXPR}.text` + ".replace(/\\s+/g, ' ').trim().length;" +
-    `var fuller = ${FULLER_TEXT_FN}(a?.textContent);` +
-    `var complete = (t) => ${ADD_PANELS_FN}(${ADD_LEAD_FN}(t));` +
+    `var fuller = ${FULLER_TEXT_FN}(a?.content);` +
+    `var complete = (t) => ${ADD_PANELS_FN}(${ADD_LEAD_FN}(t, a?.content));` +
     'if (fuller) fuller.text = complete(fuller.text); else if (article?.text) article.text = complete(article.text);' +
     'JSON.stringify({pageChars: pageChars, fuller: fuller, title: a?.title || null, text: article?.text || null, own: article?.own || 0, excerpt: a?.excerpt || null, length: a?.length || 0, publishedTime: a?.publishedTime || null, byline: a?.byline || null})';
   return evaluate(tabId, expression);

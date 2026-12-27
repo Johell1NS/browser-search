@@ -36,12 +36,14 @@ const FIND_BANNERS = `(() => {
   return found;
 })()`;
 
-// A copy of the document without the banners, for Readability.
+// A copy of the document without the banners, for Readability. When the page has tables, each element of the copy has its
+// position in the page (data-bs-n): RESTORE_TABLES_FN needs it.
 export const CLEAN_CLONE_EXPR = `(() => {
   const clone = document.cloneNode(true);
   try {
     const copy = clone.querySelectorAll('body *');
     if (copy.length === document.querySelectorAll('body *').length) {
+      if (document.querySelector('table')) copy.forEach((el, i) => el.setAttribute('data-bs-n', i));
       for (const b of ${FIND_BANNERS}) copy[b.index].remove();
     }
   } catch (e) {}
@@ -136,17 +138,289 @@ export const MAIN_WAIT_MS = 7000;
 const APART_TAGS = `'nav, aside, footer, header, dialog, form, button, select, noscript, script, style, template, [role="navigation"], [role="complementary"], [role="banner"], [role="contentinfo"], [role="dialog"], [aria-hidden="true"]'`;
 const APART_NAMES = `/comment|related|recommend|promo|newsletter|subscribe|sponsor|sidebar|share|social|outbrain|taboola|cookie|consent|gdpr|advert|breadcrumb|feedback|footer|(^|[-_ ])(ads?|menu|toc|tags?)([-_ ]|$)/i`;
 
+// The text of the article found by Readability (its element, not its textContent, which keeps the layout of
+// the HTML source: thousands of spaces and empty lines, and words of different blocks stuck together).
+// Returns { text, own }. own is how much of it says something: text outside links that is visible on the page
+// or long enough to be a paragraph (a closed panel). Menus, lists of tags, hidden boxes and the tables put back by
+// RESTORE_TABLES_FN do not count, so a low value means that Readability picked the wrong block.
+export const ARTICLE_TEXT_FN = `((root) => {
+  const flat = (t) => (t || '').replace(/\\s+/g, '');
+  const blockTag = /^(ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|CAPTION|DD|DETAILS|DIV|DL|DT|FIELDSET|FIGCAPTION|FIGURE|FOOTER|FORM|H[1-6]|HEADER|HR|LI|MAIN|NAV|OL|P|PRE|SECTION|SUMMARY|TABLE|TBODY|TFOOT|THEAD|TR|UL)$/;
+  const spaced = /^(BLOCKQUOTE|DL|FIGURE|H[1-6]|OL|P|PRE|SECTION|TABLE|UL)$/;
+  const skipped = /^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT)$/i;
+  const seen = flat(document.body.innerText);
+  const blocks = new Map();
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const t = flat(walker.currentNode.data);
+    let el = walker.currentNode.parentElement;
+    if (!t || !el || skipped.test(el.tagName) || (root.tagName !== 'TABLE' && el.closest('[data-bs-table="new"]'))) continue;
+    const link = el.closest('a');
+    while (el !== root && !blockTag.test(el.tagName) && el.parentElement) el = el.parentElement;
+    const b = blocks.get(el) || { el, size: 0, links: 0, shown: 0 };
+    b.size += t.length;
+    if (link) b.links += t.length;
+    else if (seen.includes(t)) b.shown += t.length;
+    blocks.set(el, b);
+  }
+  const all = [...blocks.values()];
+  const isProse = (b) => b.size >= 60 && b.links * 2 <= b.size;
+  const own = all.reduce((n, b) => n + (isProse(b) ? b.size - b.links : b.shown), 0);
+  // Menus before the article: boxes made of links that come before the first paragraph, outside the smallest
+  // element that holds nearly all the paragraphs.
+  const drop = new Set();
+  // The rows of a table with names of columns (which are often links) are not a menu.
+  const inTable = (el) => [...(el.parentElement?.closest('table')?.rows || [])].some((tr) => [...tr.cells].some((c) => c.tagName === 'TH'));
+  const prose = all.filter(isProse);
+  const total = prose.reduce((n, b) => n + b.size, 0);
+  if (total >= 500) {
+    const inside = new Map(), size = new Map(), links = new Map();
+    const add = (map, el, n) => { for (let e = el; e; e = e.parentElement) map.set(e, (map.get(e) || 0) + n); };
+    for (const b of all) { add(size, b.el, b.size); add(links, b.el, b.links); }
+    for (const b of prose) add(inside, b.el, b.size);
+    let box = root;
+    for (let next = box; next;) { box = next; next = [...box.children].find((c) => (inside.get(c) || 0) >= total * 0.95); }
+    for (let e = box; e !== root && e.parentElement; e = e.parentElement) {
+      for (let p = e.previousElementSibling; p; p = p.previousElementSibling) {
+        const n = size.get(p) || 0;
+        if (n >= 100 && !inside.get(p) && !p.querySelector('[data-bs-table]') && !inTable(p) && (links.get(p) || 0) >= n * 0.7) drop.add(p);
+      }
+    }
+  }
+  // Breaks are marked first and written at the end, so that two blocks in a row do not add up to an empty line:
+  // \\x01 new line, \\x02 empty line, \\x03 <br>, \\x04 next column. Code keeps its spaces and line breaks.
+  const code = [];
+  const out = [];
+  // Tables: one line per row, and every value in its column, also after an empty cell or one that spans more columns or
+  // rows. Columns without any text are left out. The lines of a short cell are divided by " / "; a long cell, or one that is
+  // alone in its row, keeps them.
+  const cellText = (cell) => {
+    if (drop.has(cell)) return '';
+    const start = out.length;
+    cell.childNodes.forEach(walk);
+    return out.splice(start).join('').replace(/^[\\s\\x01-\\x03]+|[\\s\\x01-\\x03]+$/g, '');
+  };
+  const oneLine = (t) => (t.length > 300 || [...t.matchAll(/\\0(\\d+)\\0/g)].some((m) => code[m[1]].includes('\\n')) ? t
+    : t.replace(/[\\s\\x01-\\x03]+/g, (m) => (/[\\x01-\\x03]/.test(m) ? ' / ' : ' ')));
+  const tableOf = (tr) => tr.closest('table') || root; // Readability can return rows without their table
+  const tables = new Map();
+  const rowsOf = (table) => {
+    if (tables.has(table)) return tables.get(table);
+    const lines = new Map();
+    tables.set(table, lines);
+    const rows = [...table.querySelectorAll('tr')].filter((tr) => tableOf(tr) === table);
+    const cells = rows.map((tr) => [...tr.children].filter((c) => /^T[DH]$/.test(c.tagName)));
+    // A table that only gives the page its layout: it holds other tables, or most of its text is in one cell.
+    const sizes = cells.flat().map((c) => (c.querySelector('table') ? Infinity : flat(c.textContent).length));
+    const most = sizes.reduce((a, b) => Math.max(a, b), 0);
+    if (most > 1000 && most * 2 >= sizes.reduce((a, b) => a + b, 0)) return lines;
+    let taken = []; // for each column, the rows still covered by a cell above
+    const grid = cells.map((list, i) => {
+      if (rows[i].parentElement !== rows[i - 1]?.parentElement) taken = [];
+      let col = 0;
+      const line = list.map((cell) => {
+        while (taken[col] > 0) col++;
+        const at = { col, wide: cell.colSpan || 1, text: cellText(cell) };
+        for (; col < at.col + at.wide; col++) taken[col] = cell.rowSpan || Infinity;
+        return at;
+      });
+      taken = taken.map((n) => n - 1);
+      return line.filter((c) => c.text);
+    });
+    // Without their table, the row with the names of the columns can be elsewhere: every column stays.
+    const alone = table === root && root.tagName !== 'TABLE';
+    const columns = new Set(grid.flatMap((line) => line.flatMap((c) => (alone ? Array.from({ length: c.col + c.wide }, (_, i) => i) : c.wide === 1 ? [c.col] : []))));
+    for (const c of grid.flat().filter((c) => c.wide > 1)) {
+      const own = Array.from({ length: c.wide }, (_, i) => c.col + i).find((n) => columns.has(n));
+      if (own === undefined) columns.add(c.col); else c.col = own;
+    }
+    const place = new Map([...columns].sort((a, b) => a - b).map((n, i) => [n, i]));
+    grid.forEach((line, i) => {
+      const values = [];
+      for (const c of line) values[place.get(c.col)] = [values[place.get(c.col)], line.length > 1 ? oneLine(c.text) : c.text].filter(Boolean).join(' ');
+      if (cells[i].length) lines.set(rows[i], Array.from(values, (v) => v || '').join('\\x04'));
+    });
+    return lines;
+  };
+  const walk = (node) => {
+    if (node.nodeType === 3) { out.push(node.data.replace(/\\s+/g, ' ')); return; }
+    if (node.nodeType !== 1 || drop.has(node) || skipped.test(node.tagName)) return;
+    const tag = node.tagName;
+    if (tag === 'BR') { out.push('\\x03'); return; }
+    const row = tag === 'TR' ? rowsOf(tableOf(node)).get(node) : undefined;
+    if (row !== undefined) { out.push('\\x01' + row + '\\x01'); return; }
+    const edge = spaced.test(tag) ? '\\x02' : blockTag.test(tag) ? '\\x01' : '';
+    if (tag === 'PRE' || (tag === 'CODE' && node.textContent.trim().includes('\\n'))) {
+      const copy = node.cloneNode(true);
+      copy.querySelectorAll('br').forEach((br) => br.replaceWith('\\n'));
+      code.push(copy.textContent.replace(/^\\s*\\n|\\s+$/g, ''));
+      out.push('\\x02\\0' + (code.length - 1) + '\\0\\x02');
+      return;
+    }
+    out.push(edge);
+    node.childNodes.forEach(walk);
+    out.push(tag === 'TD' || tag === 'TH' ? '\\t' : edge);
+  };
+  walk(root);
+  const text = out.join('').replace(/[ \\t\\x01-\\x03]+/g, (m) => (/\\x02|\\x03[^\\x03]*\\x03/.test(m) ? '\\n\\n' : /[\\x01\\x03]/.test(m) ? '\\n' : m.includes('\\t') ? '\\t' : ' ')).trim()
+    .replace(/\\x04/g, '\\t')
+    .replace(/\\0(\\d+)\\0/g, (m, i) => code[i]);
+  return { text, own };
+})`;
+
+// Readability can leave out a whole table of data and say nothing: a name such as "sticky-header" is enough to take it for
+// the header of the page, and a table in a box of its own, beside the one with the paragraphs, is not in the block it picks.
+// When only the body of a table was picked, the names of the columns are lost. This function puts these tables back in the
+// element that Readability returned, where they were in the page, with the title just above them, and returns that element.
+// Only tables of data that the page shows: not the ones used for the layout, calendars, tables of links, and those in the
+// parts that are not the article (navigation, sidebars, footer...), unless Readability itself kept something of them.
+// A table put back has data-bs-table: "new", or "rows" when Readability had kept some of its rows. Its title has data-bs-title.
+export const RESTORE_TABLES_FN = `((content) => {
+  try {
+    const marks = content ? [...content.querySelectorAll('[data-bs-n]')].map((el) => ({ el, n: +el.getAttribute('data-bs-n') })) : [];
+    if (!marks.length) return content;
+    const flat = (t) => (t || '').replace(/\\s+/g, '');
+    const visible = (el) => (el.checkVisibility ? el.checkVisibility({ visibilityProperty: true }) : el.getClientRects().length > 0);
+    const live = document.querySelectorAll('body *');
+    const at = new Map();
+    live.forEach((el, i) => at.set(el, i));
+    const kept = new Set(marks.map((m) => m.n));
+    const controls = 'select, textarea, input, datalist, script, style, template, noscript';
+    const say = (el) => {
+      if (!el.querySelector(controls)) return flat(el.textContent);
+      const copy = el.cloneNode(true);
+      copy.querySelectorAll(controls).forEach((x) => x.remove());
+      return flat(copy.textContent);
+    };
+    const sum = (list) => list.reduce((a, b) => a + b, 0);
+    const isData = (table) => {
+      if (/^(presentation|none)$/.test(table.getAttribute('role') || '') || table.querySelector('table')) return false;
+      const rows = [...table.rows].map((tr) => [...tr.cells].map((el) => ({ el, size: say(el).length })).filter((c) => c.size)).filter((r) => r.length > 1);
+      if (rows.length < 2) return false;
+      const head = (r) => r.every((c) => c.el.tagName === 'TH') || r[0].el.closest('thead');
+      const header = rows.slice(0, 3).some(head);
+      const cells = rows.filter((r) => !head(r)).flat();
+      if (!cells.length || (!header && rows.length < 3)) return false;
+      for (const c of cells) c.links = sum([...c.el.querySelectorAll('a')].map((a) => flat(a.textContent).length));
+      const size = sum(cells.map((c) => c.size)), most = cells.reduce((n, c) => Math.max(n, c.size), 0);
+      if (most > 1000 && most * 2 >= size) return false;
+      const wide = rows.reduce((n, r) => Math.max(n, r.length), 0);
+      if ((wide === 7 || wide === 8) && cells.filter((c) => /^\\d{1,2}$/.test(say(c.el))).length >= cells.length * 0.8) return false;
+      return header || (sum(cells.map((c) => c.links)) < size * 0.7 && cells.filter((c) => c.links * 2 <= c.size).length * 3 >= cells.length);
+    };
+    const apartTags = ${APART_TAGS}.replace('form, button, select, ', '');
+    const apartNames = ${APART_NAMES};
+    // "no-footer", "has-sidebar", "table--with-menu" say what is around the element or missing from it, not what it is, and the
+    // footer in the name of a table is its own.
+    const nameOf = (el, table) => {
+      const name = (el.id + ' ' + (el.getAttribute('class') || '')).replace(/(^|[\\s_-])(no|not|non|with|without|has|hide|show)([-_]|(?=[A-Z]))[\\w-]*/g, ' ');
+      return el === table ? name.replace(/footer/gi, '') : name;
+    };
+    let banners = null;
+    let around = null; // the elements of the page around something that Readability kept
+    const isApart = (el) => {
+      banners ||= ${FIND_BANNERS};
+      if (!around) {
+        around = new Set();
+        for (const n of kept) for (let e = live[n]; e && !around.has(e); e = e.parentElement) around.add(e);
+      }
+      if (banners.some((b) => b.el.contains(el))) return true;
+      for (let e = el; e && e !== document.body && !around.has(e); e = e.parentElement) {
+        if (e.matches(apartTags) || apartNames.test(nameOf(e, el))) return true;
+      }
+      return false;
+    };
+    // A copy without what the cells do not show (values used only to sort, notes, form fields). A hidden cell stays, empty,
+    // so that the next ones do not move. The rows of a collapsed table stay.
+    const copyOf = (table) => {
+      const copy = table.cloneNode(true);
+      const to = copy.querySelectorAll('*');
+      table.querySelectorAll('*').forEach((el, i) => {
+        if (/^(TR|TBODY|THEAD|TFOOT|CAPTION|COL|COLGROUP)$/.test(el.tagName)) return;
+        const cell = /^T[DH]$/.test(el.tagName);
+        const style = getComputedStyle(el);
+        const hidden = style.display === 'none' || style.visibility === 'hidden';
+        if (cell && hidden) to[i].textContent = '';
+        else if (!cell && (hidden || el.getAttribute('aria-hidden') === 'true' || el.matches(controls))) to[i].remove();
+      });
+      return copy;
+    };
+    let have = null;
+    const read = (t) => (have ||= flat(content.textContent)).includes(t);
+    for (const table of document.querySelectorAll('body table')) {
+      const k = at.get(table);
+      if (kept.has(k) || !visible(table) || !isData(table)) continue;
+      const end = k + table.querySelectorAll('*').length;
+      const rows = [...table.rows].filter((tr) => flat(tr.textContent));
+      const parts = marks.filter((m) => m.n > k && m.n <= end);
+      const missing = rows.filter((tr) => !kept.has(at.get(tr)) && !read(flat(tr.textContent)));
+      if (parts.length) {
+        // Some rows are there without their table.
+        if (!missing.length || !parts.some((m) => live[m.n].tagName === 'TR')) continue;
+        const tops = parts.filter((m) => !parts.some((o) => o !== m && o.el.contains(m.el)));
+        const copy = copyOf(table);
+        copy.setAttribute('data-bs-table', 'rows');
+        copy.setAttribute('data-bs-n', k);
+        tops[0].el.replaceWith(copy);
+        tops.slice(1).forEach((m) => m.el.remove());
+        for (const m of parts) marks.splice(marks.indexOf(m), 1);
+        marks.push({ el: copy, n: k });
+        have = null;
+        continue;
+      }
+      if (missing.length * 5 <= rows.length || isApart(table)) continue;
+      const above = new Set();
+      for (let e = table.parentElement; e; e = e.parentElement) above.add(at.get(e));
+      let last = null, box = null; // the last element before the table, and the smallest one that held it
+      for (const m of marks) {
+        if (m.n > k) continue;
+        if (above.has(m.n)) { if (!box || m.n > box.n) box = m; } else if (!last || m.n > last.n) last = m;
+      }
+      const added = [];
+      const start = Math.max(last ? last.n : -1, box ? box.n : -1);
+      const title = [...document.querySelectorAll('h2, h3, h4, h5, h6')].filter((h) => at.get(h) > start && at.get(h) < k && visible(h)).pop();
+      if (title && !read(flat(title.textContent)) && !isApart(title)) {
+        added.push(title.cloneNode(true));
+        added[0].setAttribute('data-bs-title', '');
+        marks.push({ el: added[0], n: at.get(title) });
+      }
+      const copy = copyOf(table);
+      copy.setAttribute('data-bs-table', 'new');
+      added.push(copy);
+      const later = (el) => [el, ...el.querySelectorAll('[data-bs-n]')].some((x) => x.hasAttribute('data-bs-n') && +x.getAttribute('data-bs-n') > k);
+      if (last && last.n === start) {
+        let spot = last.el;
+        for (let up = spot.parentElement; up && up !== content && !(up.hasAttribute('data-bs-n') && above.has(+up.getAttribute('data-bs-n'))) && !later(up); up = spot.parentElement) spot = up;
+        spot.after(...added);
+      } else {
+        const to = box ? box.el : content.firstElementChild || content;
+        to.insertBefore(copy, [...to.children].find(later) || null);
+        if (added.length > 1) copy.before(added[0]);
+      }
+      added.forEach((el, i) => el.setAttribute('data-bs-n', i < added.length - 1 ? at.get(title) : k));
+      marks.push({ el: copy, n: k });
+      have = null;
+    }
+  } catch (e) {}
+  return content;
+})`;
+
 // Readability keeps the block with the highest score and drops the ones beside it: sections of a manual, parts
-// of an article split by ads, code samples. Nothing in its result says so. This function takes the text it
-// returned and looks for the paragraphs of the page that are missing from it. When they matter it returns the
-// text of the smallest element that holds them all, otherwise null.
+// of an article split by ads, code samples. Nothing in its result says so. This function takes the element
+// it returned and looks for the paragraphs of the page that are missing from it. When they matter it returns the
+// text of the smallest element that holds them all, otherwise null. The tables that RESTORE_TABLES_FN put back do not
+// count as read, and in that text they are written by columns (at its end when it does not have them: they are elsewhere
+// in the page, or collapsed).
 // Not counted as missing: short or mostly linked texts (menus, lists of titles), what is hidden, the banners,
 // and the parts that are not the article (navigation, sidebars, comments, related articles...), unless
 // Readability itself kept something of them.
 export const FULLER_TEXT_FN = `((article) => {
   try {
     const flat = (t) => (t || '').replace(/\\s+/g, '');
-    const kept = flat(article);
+    const tables = [...(article?.querySelectorAll('[data-bs-table]') || [])];
+    const own = tables.length ? article.cloneNode(true) : article;
+    if (tables.length) own.querySelectorAll('[data-bs-table="new"], [data-bs-title]').forEach((el) => el.remove());
+    const kept = flat(own?.textContent);
     if (!kept) return null;
     const inline = /^(A|ABBR|B|BDI|CITE|CODE|DATA|DEL|DFN|EM|FONT|I|INS|KBD|LABEL|MARK|Q|S|SAMP|SMALL|SPAN|STRONG|SUB|SUP|TIME|TT|U|VAR|WBR)$/i;
     const apartTags = ${APART_TAGS};
@@ -215,6 +489,13 @@ export const FULLER_TEXT_FN = `((article) => {
     now = flat(text);
     // It must really hold more than what Readability had read.
     if (now.length < kept.length + lost / 2) return null;
+    const live = tables.length ? document.querySelectorAll('body *') : [];
+    for (const table of tables) {
+      const byColumns = ${ARTICLE_TEXT_FN}(table).text;
+      const shown = (live[table.getAttribute('data-bs-n')]?.innerText || '').trim();
+      const i = shown ? text.lastIndexOf(shown) : -1;
+      text = i < 0 ? text + '\\n\\n' + byColumns : text.slice(0, i) + '\\n' + byColumns + '\\n' + text.slice(i + shown.length);
+    }
     return { text: text.replace(/\\n{3,}/g, '\\n\\n').trim(), lost };
   } catch (e) { return null; }
 })`;
@@ -223,8 +504,25 @@ export const FULLER_TEXT_FN = `((article) => {
 // where the text starts (rating, price, author, date, summary). It is often a box of its own, made of short lines, and
 // both Readability and FULLER_TEXT_FN leave it out. Nothing is added when the title or that point are not certain, or
 // when what is between them is too long to be only the beginning.
-export const ADD_LEAD_FN = `((read) => {
+// content is the element with the tables put back by RESTORE_TABLES_FN: when the text starts with some of them, its start is
+// looked for after them, so that nothing between them and the rest is lost.
+export const ADD_LEAD_FN = `((all, content) => {
   try {
+    let read = all;
+    const back = [...(content?.querySelectorAll('[data-bs-table="new"]') || [])];
+    const live = back.length ? document.querySelectorAll('body *') : [];
+    const tables = back.map((copy) => ({ copy, el: live[copy.getAttribute('data-bs-n')] }));
+    const first = [];
+    for (const t of tables) {
+      const above = t.copy.previousElementSibling;
+      const title = above?.hasAttribute('data-bs-title') ? ${ARTICLE_TEXT_FN}(above).text : '';
+      const rest = (read.startsWith(title) ? read.slice(title.length) : read).replace(/^\\n+/, '');
+      t.text = ${ARTICLE_TEXT_FN}(t.copy).text;
+      if (!t.text || !rest.startsWith(t.text)) break;
+      first.push(t);
+      read = rest.slice(t.text.length).replace(/^\\n+/, '');
+    }
+    if (!read) { read = all; first.length = 0; }
     const flat = (t) => (t || '').replace(/\\s+/g, '').toLowerCase();
     const visible = (el) => (el.checkVisibility ? el.checkVisibility({ visibilityProperty: true }) : el.getClientRects().length > 0);
     const banners = ${FIND_BANNERS};
@@ -240,7 +538,7 @@ export const ADD_LEAD_FN = `((read) => {
     const inTitle = (list) => list.filter((h) => flat(document.title).includes(flat(h.innerText))).sort((a, b) => flat(b.innerText).length - flat(a.innerText).length)[0];
     const h1 = titles('h1');
     const title = inTitle(h1) || (h1.length === 1 ? h1[0] : h1.length ? null : inTitle(titles('h2, [role="heading"], [itemprop="name"], [itemprop="headline"]')));
-    if (!title) return read;
+    if (!title) return all;
     // Where the text starts in the page: its first characters are looked for among the texts of the page.
     const nodes = [];
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
@@ -265,7 +563,7 @@ export const ADD_LEAD_FN = `((read) => {
       if (found) break;
       before += line.length;
     }
-    if (!found) return read;
+    if (!found) return all;
     // The lines passed over are already in the text: the start is where they begin.
     let start = found.list[found.i].node;
     for (let i = found.i - 1, gap = 0; before && i >= 0 && gap < 100; i--) {
@@ -273,14 +571,18 @@ export const ADD_LEAD_FN = `((read) => {
       if (t.length > 3 && kept.slice(0, before).includes(t)) { start = node; gap = 0; } else gap += t.length;
       if (title.contains(node)) break;
     }
-    if (title.contains(start) || !(title.compareDocumentPosition(start) & Node.DOCUMENT_POSITION_FOLLOWING)) return read;
-    // What is between them, without menus, sidebars, buttons and lists of links.
+    if (title.contains(start) || !(title.compareDocumentPosition(start) & Node.DOCUMENT_POSITION_FOLLOWING)) return all;
+    // What is between them, without menus, sidebars, buttons and lists of links. The tables put back are written by columns.
+    const added = [];
+    const hasTable = (n) => tables.some((t) => n.contains(t.el));
     const text = (n) => {
       if (n.nodeType === 3) return n.data.replace(/\\s+/g, ' ').trim();
-      if (n.nodeType !== 1 || isApart(n)) return '';
+      const table = tables.find((t) => t.el === n);
+      if (table) { if (first.includes(table)) added.push(table); return first.includes(table) ? table.text : ''; }
+      if (n.nodeType !== 1 || (isApart(n) && !hasTable(n))) return '';
       const noBox = getComputedStyle(n).display === 'contents'; // not visible by itself, but its children are
       if (!noBox && !visible(n)) return '';
-      const inner = noBox || [...n.querySelectorAll('*')].some(isApart);
+      const inner = noBox || hasTable(n) || [...n.querySelectorAll('*')].some(isApart);
       return inner ? [...n.childNodes].map(text).filter(Boolean).join('\\n') : (n.innerText || '').trim();
     };
     const isLinks = (n) => {
@@ -288,7 +590,7 @@ export const ADD_LEAD_FN = `((read) => {
       return n.nodeType === 1 && size >= 100 && [...n.querySelectorAll('a')].reduce((sum, a) => sum + flat(a.textContent).length, 0) >= size * 0.7;
     };
     const parts = [];
-    const add = (n) => { const t = isLinks(n) ? '' : text(n); if (t) parts.push(t); };
+    const add = (n) => { const t = isLinks(n) && !hasTable(n) ? '' : text(n); if (t) parts.push(t); };
     let at = title;
     for (;;) {
       while (!at.nextSibling) at = at.parentNode;
@@ -298,11 +600,12 @@ export const ADD_LEAD_FN = `((read) => {
     }
     while (at !== start) for (const c of at.childNodes) { if (c.contains(start)) { at = c; break; } add(c); }
     const lead = parts.join('\\n').replace(/\\n{3,}/g, '\\n\\n');
-    const size = flat(lead).length;
+    const size = flat(lead).length - added.reduce((n, t) => n + flat(t.text).length, 0);
     // A few characters are not worth it, unless they are the names of the columns of a table.
-    if (!size || (size < 20 && !start.parentElement.closest('tbody')) || size > 3000) return read;
-    return title.innerText.trim() + '\\n' + lead + '\\n\\n' + read;
-  } catch (e) { return read; }
+    if (!size || (size < 20 && !start.parentElement.closest('tbody')) || size > 3000) return all;
+    const others = first.filter((t) => !added.includes(t)).map((t) => t.text + '\\n\\n').join('');
+    return title.innerText.trim() + '\\n' + lead + '\\n\\n' + others + read;
+  } catch (e) { return all; }
 })`;
 
 // A user expression (--expr) wrapped so that DOM elements come back as their text, wherever they are in the
@@ -407,134 +710,6 @@ export const XML_PAGE_FN = `((raw) => {
   const child = (el, name) => [...(el?.children || [])].find((c) => c.localName === name);
   const title = child(top, 'title') || child(child(top, 'channel'), 'title');
   return (document.__bsXml = { text, title: title ? title.textContent.trim() : '' });
-})`;
-
-// The text of the article found by Readability (its element, not its textContent, which keeps the layout of
-// the HTML source: thousands of spaces and empty lines, and words of different blocks stuck together).
-// Returns { text, own }. own is how much of it says something: text outside links that is visible on the page
-// or long enough to be a paragraph (a closed panel). Menus, lists of tags and hidden boxes do not count, so a
-// low value means that Readability picked the wrong block.
-export const ARTICLE_TEXT_FN = `((root) => {
-  const flat = (t) => (t || '').replace(/\\s+/g, '');
-  const blockTag = /^(ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|CAPTION|DD|DETAILS|DIV|DL|DT|FIELDSET|FIGCAPTION|FIGURE|FOOTER|FORM|H[1-6]|HEADER|HR|LI|MAIN|NAV|OL|P|PRE|SECTION|SUMMARY|TABLE|TBODY|TFOOT|THEAD|TR|UL)$/;
-  const spaced = /^(BLOCKQUOTE|DL|FIGURE|H[1-6]|OL|P|PRE|SECTION|TABLE|UL)$/;
-  const skipped = /^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT)$/i;
-  const seen = flat(document.body.innerText);
-  const blocks = new Map();
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  while (walker.nextNode()) {
-    const t = flat(walker.currentNode.data);
-    let el = walker.currentNode.parentElement;
-    if (!t || !el || skipped.test(el.tagName)) continue;
-    const link = el.closest('a');
-    while (el !== root && !blockTag.test(el.tagName) && el.parentElement) el = el.parentElement;
-    const b = blocks.get(el) || { el, size: 0, links: 0, shown: 0 };
-    b.size += t.length;
-    if (link) b.links += t.length;
-    else if (seen.includes(t)) b.shown += t.length;
-    blocks.set(el, b);
-  }
-  const all = [...blocks.values()];
-  const isProse = (b) => b.size >= 60 && b.links * 2 <= b.size;
-  const own = all.reduce((n, b) => n + (isProse(b) ? b.size - b.links : b.shown), 0);
-  // Menus before the article: boxes made of links that come before the first paragraph, outside the smallest
-  // element that holds nearly all the paragraphs.
-  const drop = new Set();
-  const prose = all.filter(isProse);
-  const total = prose.reduce((n, b) => n + b.size, 0);
-  if (total >= 500) {
-    const inside = new Map(), size = new Map(), links = new Map();
-    const add = (map, el, n) => { for (let e = el; e; e = e.parentElement) map.set(e, (map.get(e) || 0) + n); };
-    for (const b of all) { add(size, b.el, b.size); add(links, b.el, b.links); }
-    for (const b of prose) add(inside, b.el, b.size);
-    let box = root;
-    for (let next = box; next;) { box = next; next = [...box.children].find((c) => (inside.get(c) || 0) >= total * 0.95); }
-    for (let e = box; e !== root && e.parentElement; e = e.parentElement) {
-      for (let p = e.previousElementSibling; p; p = p.previousElementSibling) {
-        const n = size.get(p) || 0;
-        if (n >= 100 && !inside.get(p) && (links.get(p) || 0) >= n * 0.7) drop.add(p);
-      }
-    }
-  }
-  // Breaks are marked first and written at the end, so that two blocks in a row do not add up to an empty line:
-  // \\x01 new line, \\x02 empty line, \\x03 <br>, \\x04 next column. Code keeps its spaces and line breaks.
-  const code = [];
-  const out = [];
-  // Tables: one line per row, and every value in its column, also after an empty cell or one that spans more columns or
-  // rows. Columns without any text are left out. The lines of a short cell are divided by " / "; a long cell, or one that is
-  // alone in its row, keeps them.
-  const cellText = (cell) => {
-    if (drop.has(cell)) return '';
-    const start = out.length;
-    cell.childNodes.forEach(walk);
-    return out.splice(start).join('').replace(/^[\\s\\x01-\\x03]+|[\\s\\x01-\\x03]+$/g, '');
-  };
-  const oneLine = (t) => (t.length > 300 || [...t.matchAll(/\\0(\\d+)\\0/g)].some((m) => code[m[1]].includes('\\n')) ? t
-    : t.replace(/[\\s\\x01-\\x03]+/g, (m) => (/[\\x01-\\x03]/.test(m) ? ' / ' : ' ')));
-  const tableOf = (tr) => tr.closest('table') || root; // Readability can return rows without their table
-  const tables = new Map();
-  const rowsOf = (table) => {
-    if (tables.has(table)) return tables.get(table);
-    const lines = new Map();
-    tables.set(table, lines);
-    const rows = [...table.querySelectorAll('tr')].filter((tr) => tableOf(tr) === table);
-    const cells = rows.map((tr) => [...tr.children].filter((c) => /^T[DH]$/.test(c.tagName)));
-    // A table that only gives the page its layout: it holds other tables, or most of its text is in one cell.
-    const sizes = cells.flat().map((c) => (c.querySelector('table') ? Infinity : flat(c.textContent).length));
-    const most = sizes.reduce((a, b) => Math.max(a, b), 0);
-    if (most > 1000 && most * 2 >= sizes.reduce((a, b) => a + b, 0)) return lines;
-    let taken = []; // for each column, the rows still covered by a cell above
-    const grid = cells.map((list, i) => {
-      if (rows[i].parentElement !== rows[i - 1]?.parentElement) taken = [];
-      let col = 0;
-      const line = list.map((cell) => {
-        while (taken[col] > 0) col++;
-        const at = { col, wide: cell.colSpan || 1, text: cellText(cell) };
-        for (; col < at.col + at.wide; col++) taken[col] = cell.rowSpan || Infinity;
-        return at;
-      });
-      taken = taken.map((n) => n - 1);
-      return line.filter((c) => c.text);
-    });
-    // Without their table, the row with the names of the columns can be elsewhere: every column stays.
-    const alone = table === root && root.tagName !== 'TABLE';
-    const columns = new Set(grid.flatMap((line) => line.flatMap((c) => (alone ? Array.from({ length: c.col + c.wide }, (_, i) => i) : c.wide === 1 ? [c.col] : []))));
-    for (const c of grid.flat().filter((c) => c.wide > 1)) {
-      const own = Array.from({ length: c.wide }, (_, i) => c.col + i).find((n) => columns.has(n));
-      if (own === undefined) columns.add(c.col); else c.col = own;
-    }
-    const place = new Map([...columns].sort((a, b) => a - b).map((n, i) => [n, i]));
-    grid.forEach((line, i) => {
-      const values = [];
-      for (const c of line) values[place.get(c.col)] = [values[place.get(c.col)], line.length > 1 ? oneLine(c.text) : c.text].filter(Boolean).join(' ');
-      if (cells[i].length) lines.set(rows[i], Array.from(values, (v) => v || '').join('\\x04'));
-    });
-    return lines;
-  };
-  const walk = (node) => {
-    if (node.nodeType === 3) { out.push(node.data.replace(/\\s+/g, ' ')); return; }
-    if (node.nodeType !== 1 || drop.has(node) || skipped.test(node.tagName)) return;
-    const tag = node.tagName;
-    if (tag === 'BR') { out.push('\\x03'); return; }
-    const row = tag === 'TR' ? rowsOf(tableOf(node)).get(node) : undefined;
-    if (row !== undefined) { out.push('\\x01' + row + '\\x01'); return; }
-    const edge = spaced.test(tag) ? '\\x02' : blockTag.test(tag) ? '\\x01' : '';
-    if (tag === 'PRE' || (tag === 'CODE' && node.textContent.trim().includes('\\n'))) {
-      const copy = node.cloneNode(true);
-      copy.querySelectorAll('br').forEach((br) => br.replaceWith('\\n'));
-      code.push(copy.textContent.replace(/^\\s*\\n|\\s+$/g, ''));
-      out.push('\\x02\\0' + (code.length - 1) + '\\0\\x02');
-      return;
-    }
-    out.push(edge);
-    node.childNodes.forEach(walk);
-    out.push(tag === 'TD' || tag === 'TH' ? '\\t' : edge);
-  };
-  walk(root);
-  const text = out.join('').replace(/[ \\t\\x01-\\x03]+/g, (m) => (/\\x02|\\x03[^\\x03]*\\x03/.test(m) ? '\\n\\n' : /[\\x01\\x03]/.test(m) ? '\\n' : m.includes('\\t') ? '\\t' : ' ')).trim()
-    .replace(/\\x04/g, '\\t')
-    .replace(/\\0(\\d+)\\0/g, (m, i) => code[i]);
-  return { text, own };
 })`;
 
 // Adds to a text the closed tabs and panels of the page (specifications, warranty...) that are not in it. The browser does

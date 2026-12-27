@@ -5,7 +5,7 @@
 import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { launch } from 'cloakbrowser';
-import { ADD_LEAD_FN, ARTICLE_TEXT_FN, CLEAN_CLONE_EXPR, PAGE_TEXT_EXPR } from '../../camofox/page-clone.mjs';
+import { ADD_LEAD_FN, ARTICLE_TEXT_FN, CLEAN_CLONE_EXPR, FULLER_TEXT_FN, PAGE_TEXT_EXPR, RESTORE_TABLES_FN } from '../../camofox/page-clone.mjs';
 
 const readabilityJs = readFileSync(new URL('../../camofox/Readability.js', import.meta.url), 'utf8');
 process.env.CLOAKBROWSER_AUTO_UPDATE ??= 'false'; // no "Update available" notice: from 0.7 on cloakbrowser needs a license key
@@ -70,6 +70,11 @@ try {
   assert.ok(r.text.startsWith('12 February 2013\n'), r.text.slice(0, 80));
   assert.ok(r.text.includes('See also\n\nSection number 0\nSection number 1\n'));
 
+  // The names of the columns are not a menu, even when they are links.
+  const columns = Array.from({ length: 8 }, (_, i) => `Name of column ${i}`);
+  r = await articleText(`<div id="root"><table><thead><tr>${columns.map((c) => `<th><a href="/">${c}</a></th>`).join('')}</tr></thead><tbody>${`<tr><td>${'A long description of the row, written as real prose. '.repeat(3)}</td>${'<td>1</td>'.repeat(7)}</tr>`.repeat(6)}</tbody></table></div>`);
+  assert.ok(r.text.startsWith(columns.join('\t')), r.text.slice(0, 200));
+
   // A page made of links keeps them all.
   r = await articleText(`<div id="root"><ul>${links(30)}</ul></div>`);
   assert.ok(r.text.includes('Section number 0\n') && r.text.endsWith('Section number 29'));
@@ -96,6 +101,47 @@ try {
   await load(`<main><article><h1>Test</h1>${prose(6)}<table><tr><th>Book</th><th>By</th><th>Rank</th><th>Price</th></tr><tr><td>One</td><td class="author">Smith</td><td aria-hidden="true">-</td><td>$5</td></tr><tr><td>Two</td><td class="author">Jones</td><td style="visibility: hidden">HIDDEN</td><td>$6</td></tr></table></article></main>`);
   r = await page.evaluate(`${readabilityJs};(() => { const a = new Readability(${CLEAN_CLONE_EXPR}, { serializer: (el) => el }).parse(); return ${ARTICLE_TEXT_FN}(a.content); })()`);
   assert.ok(r.text.endsWith('Book\tBy\tRank\tPrice\nOne\tSmith\t-\t$5\nTwo\tJones\t\t$6'), r.text.slice(-120));
+
+  // Tables of data that Readability leaves out: they come back where they were, once, and the rest does not change.
+  const restored = async (html) => {
+    await load(html);
+    return page.evaluate(`${readabilityJs};(() => {
+      const a = new Readability(${CLEAN_CLONE_EXPR}, { serializer: (el) => el }).parse();
+      const before = ${ARTICLE_TEXT_FN}(a.content);
+      const after = ${ARTICLE_TEXT_FN}(${RESTORE_TABLES_FN}(a.content));
+      const fuller = ${FULLER_TEXT_FN}(a.content);
+      return { before: before.text, text: after.text, own: [before.own, after.own], tables: [...a.content.querySelectorAll('[data-bs-table]')].map((x) => x.getAttribute('data-bs-table')), fuller: fuller && fuller.text };
+    })()`);
+  };
+  const teas = (attrs = 'class="sticky-header"', body = '') => `<table ${attrs}><tr><th>Tea</th><th>Price</th></tr><tr><td>Green</td><td>3</td></tr><tr><td>Black</td><td>4</td></tr>${body}</table>`;
+  const TEAS = 'Tea\tPrice\nGreen\t3\nBlack\t4';
+  const count = (whole, part) => whole.split(part).length - 1;
+  r = await restored(`<main><article><h1>Test</h1>${prose(6)}<h3>Teas</h3>${teas()}<p>After the table. ${'Words of the article that go on for a while. '.repeat(3)}</p>${prose(6)}</article></main>`);
+  assert.ok(!r.before.includes('Green'));
+  assert.ok(r.text.includes(`Teas\n\n${TEAS}\n\nAfter the table.`), r.text);
+  assert.equal(r.text.replace(`${TEAS}\n\n`, ''), r.before);
+  assert.equal(r.own[0], r.own[1]); // a table put back does not make a wrong block look right
+  // Two in a row, in their order, each one with its title when that was lost too.
+  r = await restored(`<main><div class="text">${prose(12)}</div><div class="data no-footer"><h2>First</h2>${teas()}<h2>Second</h2>${teas('', '<tr><td>White</td><td>5</td></tr>')}</div></main>`);
+  assert.ok(r.text.endsWith(`First\n\n${TEAS}\n\nSecond\n\n${TEAS}\nWhite\t5`), r.text.slice(-200));
+  // One that Readability kept, or whose rows are already in the text, is not added again.
+  r = await restored(`<main><article><h1>Test</h1>${prose(12)}${teas('')}</article></main>`);
+  assert.ok(r.text === r.before && count(r.text, TEAS) === 1 && !r.tables.length);
+  r = await restored(`<main><article><h1>Test</h1>${prose(12)}${teas('')}${teas()}</article></main>`);
+  assert.ok(r.text === r.before && count(r.text, TEAS) === 1);
+  // Hidden ones, those of a sidebar and those used for the layout stay out.
+  for (const html of [`<div hidden>${teas()}</div>`, `<aside>${teas()}</aside>`, `<div class="related-items">${teas()}</div>`, teas('class="sticky-header" role="presentation"'), `<table class="sticky-header">${'<tr><td><a href="/">Green tea</a></td><td><a href="/">Black tea</a></td></tr>'.repeat(3)}</table>`]) {
+    r = await restored(`<main><div class="text">${prose(12)}</div>${html}</main>`);
+    assert.ok(r.text === r.before && !r.tables.length, html);
+  }
+  // The text of the whole content has the table once: as the page shows it, or at the end when it is collapsed.
+  const parts = [0, 1, 2].map((i) => `<div class="sect"><h2>Part ${i}</h2><div class="body">${prose(4).replaceAll('Paragraph', `Part ${i}, with words of its own, paragraph`).replaceAll('of the article', `about ${['water', 'fire', 'stone'][i]}`)}<pre>command ${i}</pre></div></div>`);
+  for (const closed of [false, true]) {
+    r = await restored(`<style>.closed tr + tr { display: none }</style><div class="doc">${parts[0]}${teas(`class="sticky-header${closed ? ' closed' : ''}"`)}${parts[1]}${parts[2]}</div>`);
+    assert.ok(r.fuller, 'the whole content is expected here');
+    const whole = r.fuller;
+    assert.ok(count(whole, 'Green\t3') === 1 && count(whole, 'Black\t4') === 1 && [0, 1, 2].every((i) => whole.includes(`command ${i}`)), whole.slice(-300));
+  }
 
   // The beginning of the content, left out of the text that was read, is added; menus, buttons and hidden boxes are not.
   const withLead = async (html, read) => { await load(html); return page.evaluate(`${ADD_LEAD_FN}(${JSON.stringify(read)})`); };
