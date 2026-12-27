@@ -7,7 +7,7 @@
 
 import { detectChallenge, extractState, waitForChallenge } from './challenges.mjs';
 import { INCOMPLETE, passInterstitial } from '../lib/interstitial.mjs';
-import { validateUrlWithDns } from './lib/url-validation.mjs';
+import { blockedRedirect, localAllowed, validateUrlWithDns } from './lib/url-validation.mjs';
 import { RateLimiter } from './lib/rate-limiter.mjs';
 import { acquireSession } from './lib/session.mjs';
 import { splitEquals, unknownOption, wholeNumber } from '../lib/args.mjs';
@@ -165,7 +165,7 @@ function parseArgs() {
     json: true,
     verbose: has('--verbose'),
     noRateLimit: has('--no-rate-limit'),
-    unsafe: has('--unsafe'),
+    unsafe: has('--unsafe') || localAllowed(),
   };
 
   for (const [flag, key] of Object.entries(STR_OPTS)) {
@@ -450,6 +450,8 @@ async function fetchInContext(context, url, opts, existingPage = null) {
     } finally {
       page.off('response', onResponse);
     }
+    const redirect = opts.unsafe ? null : await blockedRedirect(url, page.url());
+    if (redirect) throw new Error(redirect);
     // An image, a video or a sound has no text to wait for, a text file is complete as soon as it opens.
     const kind = await page.evaluate(PAGE_KIND_EXPR).catch(() => null);
     if (kind?.media) {

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { markSeen, serviceKey } from "../lib/coordination.mjs";
+import { blockedRedirect, blockedUrl } from "../cloak/lib/url-validation.mjs";
 import { ADD_PANELS_FN, ARTICLE_TEXT_FN, CLEAN_CLONE_EXPR, EMBEDDED_TEXT_EXPR, FULLER_TEXT_FN, MAIN_MIN_CHARS, MAIN_TEXT_EXPR, PAGE_KIND_EXPR, PAGE_TEXT_EXPR } from "./page-clone.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -114,12 +115,30 @@ async function stop() {
   return request("POST", "/stop", { body: {} });
 }
 
-async function createTab(url, { timeoutMs, signal } = {}) {
-  return request("POST", "/tabs", {
+// The Camofox server opens any address: those of this computer and of the local network are refused here.
+async function refuseLocal(url) {
+  const why = await blockedUrl(url);
+  if (why) throw new Error(why);
+}
+
+// The tab is closed: it shows a page that must not be read.
+async function refuseLocalRedirect(url, tabId, finalUrl) {
+  const why = await blockedRedirect(url, finalUrl);
+  if (!why) return;
+  await closeTab(tabId).catch(() => {});
+  throw new Error(why);
+}
+
+// trusted: a fixed address, not to be checked (the test tab, whose times are measured).
+async function createTab(url, { timeoutMs, signal, trusted = false } = {}) {
+  if (!trusted) await refuseLocal(url);
+  const tab = await request("POST", "/tabs", {
     body: { userId: USER_ID, sessionKey: SESSION_KEY, url },
     ...(timeoutMs ? { timeoutMs } : {}),
     ...(signal ? { signal } : {}),
   });
+  if (!trusted) await refuseLocalRedirect(url, tab.tabId, tab.url);
+  return tab;
 }
 
 async function closeTab(tabId) {
@@ -182,9 +201,12 @@ async function scroll(tabId, direction, amount) {
 }
 
 async function navigate(tabId, url) {
-  return request("POST", `/tabs/${tabId}/navigate`, {
+  await refuseLocal(url);
+  const res = await request("POST", `/tabs/${tabId}/navigate`, {
     body: { userId: USER_ID, url },
   });
+  await refuseLocalRedirect(url, tabId, res?.url);
+  return res;
 }
 
 async function extract(tabId, schema) {

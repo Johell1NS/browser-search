@@ -379,7 +379,7 @@ async function openTestTab(windowMs) {
     const ctrl = new AbortController();
     let settled = null;
     // Il timeout piu' lungo dell'attesa serve a chiudere la tab se si apre dopo che si e' smesso di aspettarla.
-    const create = createTrackedTab("http://example.com", { timeoutMs: TEST_TAB_MAX_MS + 10000, signal: ctrl.signal })
+    const create = createTrackedTab("http://example.com", { timeoutMs: TEST_TAB_MAX_MS + 10000, signal: ctrl.signal, trusted: true })
       .then((tab) => (settled = { tab }), (err) => (settled = { err }));
     const attemptStart = Date.now();
     while (!settled) {

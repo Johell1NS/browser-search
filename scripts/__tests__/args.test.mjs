@@ -8,7 +8,8 @@ import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 
 // Nothing answers at these addresses: a browser that starts by mistake would be a failed test, not a page read.
-const env = { ...process.env, CAMOFOX_URL: 'http://127.0.0.1:9', CAMOFOX_NO_RECOVERY: '1' };
+// The images and videos of the last test are on this computer: its addresses are allowed (see local-address.test.mjs).
+const env = { ...process.env, CAMOFOX_URL: 'http://127.0.0.1:9', CAMOFOX_NO_RECOVERY: '1', BROWSER_SEARCH_TEST_UNSAFE: '1' };
 function run(script, args) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [fileURLToPath(new URL(script, import.meta.url)), ...args], { env, windowsHide: true });
