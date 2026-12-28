@@ -38,6 +38,10 @@ const TESTS = {
       assert.match((await smart(URL1, '--max-chars', v)).out.error, /--max-chars needs a whole number/, v);
     }
     assert.match((await smart(URL1, '--max-chars')).out.error, /--max-chars needs a whole number/);
+    assert.match((await smart(URL1, '--max-total', '28k')).out.error, /--max-total needs a whole number of bytes, not "28k"/);
+  },
+  '--max-total given in thousands': async () => {
+    assert.match((await smart(URL1, '--max-total', '28')).out.error, /in bytes, for all the pages together: 28 leave no room/);
   },
   '--timeout given in seconds': async () => {
     assert.match((await smart(URL1, '--timeout', '60')).out.error, /milliseconds: 60 seconds are 60000/);

@@ -126,8 +126,8 @@ cd <searxng-dir> && docker compose up -d
 # Read pages (1, 2, or n URLs)
 exec node <skill_dir>/scripts/smart-extract.mjs "<url1>" ["<url2>" ...]
 
-# Long pages: cap each content (characters)
-exec node <skill_dir>/scripts/smart-extract.mjs "<url1>" "<url2>" --max-chars 20000
+# Several pages: keep the whole output small enough to be shown (bytes)
+exec node <skill_dir>/scripts/smart-extract.mjs "<url1>" "<url2>" "<url3>" "<url4>" --max-total 28000
 
 # Extract a specific piece of data (only after reading the page)
 exec node <skill_dir>/scripts/smart-extract.mjs "https://example.com" --expr "document.querySelector('h1')?.textContent"
@@ -147,13 +147,16 @@ exec node <skill_dir>/scripts/smart-extract.mjs "https://example.com/feed.xml" -
 
 **PDF:** pass the PDF URL like any page. Camofox opens it in the browser's PDF viewer and returns the text of **every page** (`source: "camofox-pdf"`, `pdf: {pages, pagesRead}`), even for documents of hundreds of pages: search the content for the section you need. When `pdf.warning` is present only the first `pagesRead` pages were read (time limit). A scanned PDF has no text to read. `--expr` works on a PDF too, for example to take only some passages of a long one: it sees the text of every page in `document.body.innerText` and nothing else, so there are no elements or links to select (a selector finds nothing, and the `reason` or the `warning` says that the URL is a PDF). `--fallback` cannot read PDFs (CloakBrowser's Chromium does not show their text): do not use it for them.
 
-**Feeds and other XML (RSS, Atom, sitemap):** pass the URL like any page. The content is the whole XML source, with links and dates (`source: "camofox-xml"`, or `cloak` for the feeds that the site sends as a file: a step then says `file download`, and it is normal). `--expr` works in two ways, whichever tool reads the feed: selectors find the XML elements (`item`, `entry`, `loc`...; use `textContent`), and `document.body.innerText` is the source, to be filtered by line. A feed is often long: use `--expr` or `--max-chars`.
+**Feeds and other XML (RSS, Atom, sitemap):** pass the URL like any page. The content is the whole XML source, with links and dates (`source: "camofox-xml"`, or `cloak` for the feeds that the site sends as a file: a step then says `file download`, and it is normal). `--expr` works in two ways, whichever tool reads the feed: selectors find the XML elements (`item`, `entry`, `loc`...; use `textContent`), and `document.body.innerText` is the source, to be filtered by line. A feed is often long: use `--expr`, `--max-chars` or `--max-total`.
+
+**Long output:** many shell tools hide an output over about 30,000 bytes, and a long one is a single line that a file reading tool may not open in parts. With several URLs add `--max-total 28000`: the short pages stay whole and the long ones share the rest, with no need to work out a `--max-chars` for each. If you need the whole text of a page that came back with `truncated: true` (`chars` is its full length), read that page again alone, without `--max-total`, or take the part you need with `--expr`.
 
 **Workflow:** always read the page first (no `--expr`): you cannot know which selector to use before seeing the content. Use `--expr` only when you need a specific value from a page you have already read, its links, or the dates of a list of posts. Cookie and consent banners are removed before the text is extracted; if a page still gives only its banner, it is retried with CloakBrowser, and if that fails too the `reason` says so: read the main block with `--expr` (e.g. `document.querySelector('main, article')`). Pages that can appear instead of the one you asked for are passed automatically, also with `--expr`: the cookie page of YouTube and Google and the cookie box over the Google pages (the optional cookies are refused), the Anubis verification ("Making sure you're not a bot!"), and an empty page that loads the real one by script (at most 8 s). With `--expr`, a URL is sent to CloakBrowser only if it looks blocked; `null` or an empty string on a loaded page means the selector is wrong, so fix the expression.
 
 **Options:**
 - `--expr "<js>"` — evaluate a JS expression on the page (DOM element → its text, also inside lists and objects; object → JSON)
 - `--max-chars <n>` — cut each content to n characters (`truncated: true` when cut; `chars` stays the length of the whole content). Default: no limit
+- `--max-total <n>` — keep the whole output within n bytes (at least 1000): only the longest contents are cut, all to the same length and never below 500 characters (`truncated: true`). It can be used together with `--max-chars`. Default: no limit
 - `--min-chars <n>` — minimum length of a valid page (default: 300, not with `--expr`)
 - `--no-escalate` — Camofox only, no CloakBrowser retry
 - `--fallback` — CloakBrowser only, for URLs that keep failing on Camofox
