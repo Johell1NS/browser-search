@@ -36,6 +36,8 @@ OPTIONS:
                         DOM element → its text; object → JSON; string/number → as is.
   --min-chars <n>       Minimum characters for a valid page (default: 300, not with --expr).
   --max-chars <n>       Cut each content to n characters (default: 0 = no limit).
+  --max-total <n>       Keep the whole output within n bytes (default: 0 = no limit): the short
+                        pages stay whole, the long ones are cut to share the rest.
   --concurrency <n>     Camofox URLs processed at once (default: 1). Experimental: several
                         tabs loading together can crash Camofox on low-end hardware.
                         CloakBrowser always loads up to 2 pages at once.
@@ -254,7 +256,7 @@ function withScheme(arg) {
   return /^(?:[\p{L}\p{N}_](?:[\p{L}\p{N}_-]*[\p{L}\p{N}])?\.)+\p{L}{2,}(?::\d+)?(?:[/?#]|$)/u.test(arg) ? `https://${arg}` : arg;
 }
 
-const VALUE_FLAGS = new Set(['--expr', '--min-chars', '--max-chars', '--concurrency', '--wait', '--timeout']);
+const VALUE_FLAGS = new Set(['--expr', '--min-chars', '--max-chars', '--max-total', '--concurrency', '--wait', '--timeout']);
 const SWITCHES = ['--no-escalate', '--fallback', '--verbose', '--help'];
 
 function parseArgs() {
@@ -272,6 +274,8 @@ function parseArgs() {
   if (exprIdx >= 0 && !all[exprIdx + 1]?.trim()) argError('--expr needs an expression');
   const timeout = toInt(all, '--timeout', 60000, 'milliseconds');
   if (timeout < 1000) argError(`--timeout is in milliseconds: ${timeout} seconds are ${timeout * 1000}`);
+  const maxTotal = toInt(all, '--max-total', 0, 'bytes');
+  if (maxTotal > 0 && maxTotal < 1000) argError(`--max-total is in bytes, for all the pages together: ${maxTotal} leave no room for them (e.g. --max-total 28000)`);
   if (!urls.length) { process.stderr.write('[smart-extract] at least one http(s) URL is required\n'); help(); }
 
   return {
@@ -281,6 +285,7 @@ function parseArgs() {
     escalate: !all.includes('--no-escalate'),
     minChars: toInt(all, '--min-chars', 300),
     maxChars: toInt(all, '--max-chars', 0),
+    maxTotal,
     concurrency: Math.max(1, toInt(all, '--concurrency', 1)),
     wait: toInt(all, '--wait', 2000, 'milliseconds'),
     timeout: Math.max(10000, timeout),
@@ -657,7 +662,7 @@ async function processCloak(urls, opts) {
   const nav = Math.floor(opts.timeout / 2);
   const args = [...urls, '--format', 'readability', '--wait', String(opts.wait), '--timeout', String(nav), '--concurrency', String(conc)];
   // cloak-fetch cuts at 100000 characters by default: here the whole text is needed, to check its length and to
-  // report it in "chars". The limit asked for is applied at the end, as for Camofox (see cut()).
+  // report it in "chars". The limits asked for are applied at the end, as for Camofox (see output()).
   args.push('--max-chars', String(Number.MAX_SAFE_INTEGER));
   if (opts.expr) args.push('--expr', opts.expr);
   if (opts.verbose) args.push('--verbose');
@@ -739,21 +744,42 @@ async function pool(items, n, fn) {
   await Promise.all(Array.from({ length: Math.min(n, items.length) }, worker));
 }
 
+// Never half of a character made of two codes (an emoji): alone it is not valid text.
 function cut(r, maxChars) {
-  if (maxChars > 0 && typeof r.content === 'string' && r.content.length > maxChars) {
-    r.content = r.content.slice(0, maxChars);
-    r.truncated = true;
-  }
-  return r;
+  if (typeof r.content !== 'string' || r.content.length <= maxChars) return r;
+  const end = /[\uD800-\uDBFF]/.test(r.content[maxChars - 1]) ? maxChars - 1 : maxChars;
+  return { ...r, content: r.content.slice(0, end), truncated: true };
 }
 
-function output(obj) {
-  const res = (obj.results || []).map((r) => {
-    const { blocked, final, weak, ...rest } = r;
+// Below this a content says nothing: with very many pages the output can go over --max-total.
+const MIN_CUT = 500;
+
+// One limit for every content, the highest that keeps the output within "max" bytes: the short pages stay whole, and the
+// long ones share the room they leave. Measured on the real output: a character can take 1 to 6 bytes in the JSON.
+function fit(build, max) {
+  const fits = (text) => Buffer.byteLength(text) < max; // the newline at the end takes one
+  const whole = build(Infinity);
+  if (fits(whole)) return whole;
+  let low = MIN_CUT;
+  let high = max; // never fits: a character takes at least one byte
+  let best = build(low);
+  while (high - low > 1) {
+    const mid = Math.floor((low + high) / 2);
+    const text = build(mid);
+    if (fits(text)) { low = mid; best = text; } else high = mid;
+  }
+  return best;
+}
+
+function output(obj, { maxChars, maxTotal }) {
+  const res = obj.results.map((r) => {
+    const { blocked, final, weak, ...rest } = cut(r, maxChars || Infinity);
     if (rest.ok && rest.content?.includes('ref: <Node>')) addWarning(rest, 'the expression returned page elements ("ref: <Node>"): return their text instead (e.g. el.innerText)');
     return rest;
   });
-  process.stdout.write(JSON.stringify({ version: VERSION, ...obj, ...(warnings.length ? { warnings } : {}), results: res, elapsedMs: Date.now() - overallStart }) + '\n');
+  const elapsedMs = Date.now() - overallStart;
+  const build = (limit) => JSON.stringify({ version: VERSION, ...obj, ...(warnings.length ? { warnings } : {}), results: res.map((r) => cut(r, limit)), elapsedMs });
+  process.stdout.write(`${maxTotal ? fit(build, maxTotal) : build(Infinity)}\n`);
 }
 
 function setupSignalHandlers(opts) {
@@ -761,8 +787,8 @@ function setupSignalHandlers(opts) {
     for (const child of activeChildren) {
       try { child.kill('SIGTERM'); } catch {}
     }
-    const done = results.filter((r) => r && r.ok).map((r) => cut(r, opts.maxChars));
-    if (done.length) output({ ok: true, mode: 'partial', interrupted: true, results: done });
+    const done = results.filter((r) => r && r.ok);
+    if (done.length) output({ ok: true, mode: 'partial', interrupted: true, results: done }, opts);
     process.exit(130);
   };
   process.on('SIGINT', cleanup);
@@ -799,7 +825,7 @@ async function main() {
       const cloak = await processCloak(todo.map(({ u }) => u), opts);
       cloak.forEach((c, k) => { results[todo[k].i] = c; });
     }
-    output({ ok: true, mode: 'fallback', results: results.map((r) => cut(r, opts.maxChars)) });
+    output({ ok: true, mode: 'fallback', results }, opts);
     return;
   }
 
@@ -843,8 +869,8 @@ async function main() {
     ok: true,
     mode: toEscalate.length ? 'full-auto' : 'camofox',
     ...(toEscalate.length ? { escalated: toEscalate.length } : {}),
-    results: results.map((r) => cut(r, opts.maxChars)),
-  });
+    results,
+  }, opts);
 }
 
 main().catch((err) => {
