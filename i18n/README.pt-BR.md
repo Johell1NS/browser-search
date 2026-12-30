@@ -97,7 +97,7 @@ Não há um `docker-compose.yml` pronto, e isso é proposital: seu agente lê o 
 ## O que seu agente ganha
 
 - **Um só comando para ler qualquer página.** O Camofox tenta primeiro. As URLs que ele não consegue ler são tentadas de novo com o CloakBrowser, sem deixar decisões para o agente.
-- **Mais do que páginas web.** PDFs, feeds RSS e Atom, sitemaps, arquivos JSON e CSV. As 194 páginas da [especificação HTTP](https://www.rfc-editor.org/rfc/rfc9110.pdf) chegam em uma única chamada.
+- **Mais do que páginas web.** PDFs, feeds RSS e Atom, sitemaps, arquivos JSON e CSV. As 194 páginas da [especificação HTTP](https://www.rfc-editor.org/rfc/rfc9110.pdf) chegam em uma única chamada. Também pode encontrar imagens e salvá-las para o agente ver.
 - **Muitos buscadores ao mesmo tempo.** O SearXNG consulta todos juntos e marca os resultados encontrados por vários buscadores. Se alguns falharem, a saída informa.
 - **Texto limpo.** Menus, anúncios e avisos de cookies são removidos quando possível, assim o agente gasta menos tokens com eles.
 - **Falhas visíveis.** Uma página que continua bloqueada volta como `ok: false` com o motivo, assim o agente não a confunde com o conteúdo.
@@ -140,7 +140,7 @@ Uma API externa é mais indicada se você faz scraping em grande escala ou não 
 - **Os buscadores podem limitar você.** Não há cota, mas eles podem suspender um endereço que envia consultas demais. O script as espaça.
 - **Sem redes sociais.** Instagram, Facebook, TikTok, LinkedIn, X e Reddit exigem login ou bloqueiam bots. O agente usa apenas o que os resultados da pesquisa mostram.
 - **Sem conteúdo pago nem logins.** A skill não os contorna.
-- **Sem downloads.** Ela lê páginas e arquivos de texto. Os únicos arquivos que salva para você são as capturas de tela que você pedir.
+- **Quase sem downloads.** Ela lê páginas e arquivos de texto. Os únicos arquivos que salva para você são as imagens, as capturas de tela e os PDFs que você pedir.
 
 ## Segurança
 

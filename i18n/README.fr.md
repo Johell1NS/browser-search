@@ -97,7 +97,7 @@ Il n'y a volontairement pas de `docker-compose.yml` prêt à l'emploi : votre ag
 ## Ce que votre agent obtient
 
 - **Une seule commande pour lire n'importe quelle page.** Camofox essaie en premier. Les URL qu'il ne peut pas lire sont réessayées avec CloakBrowser, sans laisser de décision à l'agent.
-- **Plus que des pages web.** PDF, flux RSS et Atom, sitemaps, fichiers JSON et CSV. Les 194 pages de la [spécification HTTP](https://www.rfc-editor.org/rfc/rfc9110.pdf) arrivent en un seul appel.
+- **Plus que des pages web.** PDF, flux RSS et Atom, sitemaps, fichiers JSON et CSV. Les 194 pages de la [spécification HTTP](https://www.rfc-editor.org/rfc/rfc9110.pdf) arrivent en un seul appel. Elle peut aussi trouver des images et les enregistrer pour que l'agent les regarde.
 - **Plusieurs moteurs de recherche à la fois.** SearXNG les interroge ensemble et signale les résultats trouvés par plusieurs moteurs. Si certains moteurs échouent, la sortie l'indique.
 - **Un texte propre.** Les menus, les publicités et les bandeaux de cookies sont retirés quand c'est possible, l'agent y dépense donc moins de tokens.
 - **Des échecs visibles.** Une page qui reste bloquée revient avec `ok: false` et la raison, l'agent ne la confond donc pas avec le contenu.
@@ -140,7 +140,7 @@ Une API externe convient mieux si vous faites du scraping à grande échelle ou 
 - **Les moteurs de recherche peuvent vous ralentir.** Il n'y a pas de quota, mais ils peuvent suspendre une adresse qui envoie trop de requêtes. Le script les espace.
 - **Pas de réseaux sociaux.** Instagram, Facebook, TikTok, LinkedIn, X et Reddit exigent une connexion ou bloquent les bots. L'agent utilise seulement ce que montrent les résultats de recherche.
 - **Pas de contenus payants ni de connexions.** La skill ne les contourne pas.
-- **Pas de téléchargements.** Elle lit des pages et des fichiers texte. Les seuls fichiers qu'elle enregistre pour vous sont les captures d'écran que vous demandez.
+- **Presque pas de téléchargements.** Elle lit des pages et des fichiers texte. Les seuls fichiers qu'elle enregistre pour vous sont les images, les captures d'écran et les PDF que vous demandez.
 
 ## Sécurité
 

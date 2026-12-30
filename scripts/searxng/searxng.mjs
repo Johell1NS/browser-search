@@ -479,9 +479,10 @@ function mapResult(r) {
     publishedDate: r.publishedDate || r.pubdate,
     engines: r.engines?.length > 1 ? r.engines : undefined,
     img_src: r.img_src,
-    thumbnail_src: r.thumbnail_src,
+    // The preview of an image is a second long address (a fifth of the output): useless next to the real one.
+    thumbnail_src: r.img_src ? undefined : r.thumbnail_src,
     resolution: r.resolution,
-    thumbnail: isMedia ? r.thumbnail : undefined,
+    thumbnail: isMedia && !r.img_src ? r.thumbnail : undefined,
     length: r.length,
     iframe_src: r.iframe_src,
     author: r.author,

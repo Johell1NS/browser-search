@@ -28,3 +28,8 @@ export function wholeNumber(name, raw, unit = '') {
   const what = `${name} needs a whole number${unit ? ` of ${unit}` : ''}`;
   return { error: `${what}${raw === undefined ? '' : `, not "${raw}"`}` };
 }
+
+// An address written without its scheme ("example.com/page"). Anything else that is not one is reported, not skipped.
+export function withScheme(arg) {
+  return /^(?:[\p{L}\p{N}_](?:[\p{L}\p{N}_-]*[\p{L}\p{N}])?\.)+\p{L}{2,}(?::\d+)?(?:[/?#]|$)/u.test(arg) ? `https://${arg}` : arg;
+}

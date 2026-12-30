@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { splitEquals, unknownOption, wholeNumber } from './lib/args.mjs';
+import { splitEquals, unknownOption, wholeNumber, withScheme } from './lib/args.mjs';
 import { eventSince, lockedByOthers, RUN_ID, serviceKey } from './lib/coordination.mjs';
 import { interstitialReason } from './lib/interstitial.mjs';
 import { snapshotToText } from './lib/snapshot-text.mjs';
@@ -251,11 +251,6 @@ function toInt(args, flag, def, unit) {
   return value;
 }
 
-// An address written without its scheme ("example.com/page"). Anything else that is not one is reported, not skipped.
-function withScheme(arg) {
-  return /^(?:[\p{L}\p{N}_](?:[\p{L}\p{N}_-]*[\p{L}\p{N}])?\.)+\p{L}{2,}(?::\d+)?(?:[/?#]|$)/u.test(arg) ? `https://${arg}` : arg;
-}
-
 const VALUE_FLAGS = new Set(['--expr', '--min-chars', '--max-chars', '--max-total', '--concurrency', '--wait', '--timeout']);
 const SWITCHES = ['--no-escalate', '--fallback', '--verbose', '--help'];
 
@@ -298,7 +293,7 @@ function parseArgs() {
 function mediaReason(type) {
   const kind = type.split('/')[0];
   return kind === 'image'
-    ? `image file (${type}): there is no text to read; to look at it save it with camofox.mjs screenshot`
+    ? `image file (${type}): there is no text to read; to look at it save it with scripts/save-images.mjs`
     : `${kind} file (${type}): there is no text to read`;
 }
 

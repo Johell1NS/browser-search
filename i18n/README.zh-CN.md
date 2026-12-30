@@ -97,7 +97,7 @@ npx skills add Johell1NS/browser-search
 ## 你的代理能得到什么
 
 - **一条命令读取任何页面。** 先由 Camofox 尝试。它读不了的网址会用 CloakBrowser 重试，代理无需做任何决定。
-- **不只是网页。** 支持 PDF、RSS 和 Atom 订阅源、站点地图、JSON 和 CSV 文件。[HTTP 规范](https://www.rfc-editor.org/rfc/rfc9110.pdf)的 194 页内容只需一次调用即可取回。
+- **不只是网页。** 支持 PDF、RSS 和 Atom 订阅源、站点地图、JSON 和 CSV 文件。[HTTP 规范](https://www.rfc-editor.org/rfc/rfc9110.pdf)的 194 页内容只需一次调用即可取回。还可以查找图片并保存，供代理查看。
 - **同时使用多个搜索引擎。** SearXNG 会一起查询它们，并标出被多个引擎找到的结果。如果有引擎失败，输出中会说明。
 - **干净的文本。** 尽可能去除菜单、广告和 Cookie 横幅，让代理少在这些内容上花费 token。
 - **失败清晰可见。** 始终被拦截的页面会返回 `ok: false` 和原因，代理不会把它误当作正文。
@@ -140,7 +140,7 @@ npx skills add Johell1NS/browser-search
 - **搜索引擎可能会限制你。** 没有固定配额，但它们可能会暂停发送过多查询的地址。脚本会拉开查询之间的间隔。
 - **不支持社交媒体。** Instagram、Facebook、TikTok、LinkedIn、X 和 Reddit 需要登录或会拦截机器人。代理只使用搜索结果中显示的内容。
 - **不绕过付费墙和登录。** 技能不会规避它们。
-- **不下载文件。** 它读取网页和文本文件。为你保存的文件只有你要求的截图。
+- **几乎不下载文件。** 它读取网页和文本文件。为你保存的文件只有你要求的图片、截图和 PDF。
 
 ## 安全
 
