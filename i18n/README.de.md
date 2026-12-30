@@ -97,7 +97,7 @@ Es gibt absichtlich keine fertige `docker-compose.yml`: Dein Agent liest die Anl
 ## Was dein Agent bekommt
 
 - **Ein Befehl für jede Seite.** Camofox versucht es zuerst. URLs, die er nicht lesen kann, werden mit CloakBrowser erneut versucht, ohne dass der Agent etwas entscheiden muss.
-- **Mehr als Webseiten.** PDFs, RSS- und Atom-Feeds, Sitemaps, JSON- und CSV-Dateien. Die 194 Seiten der [HTTP-Spezifikation](https://www.rfc-editor.org/rfc/rfc9110.pdf) kommen mit einem einzigen Aufruf zurück.
+- **Mehr als Webseiten.** PDFs, RSS- und Atom-Feeds, Sitemaps, JSON- und CSV-Dateien. Die 194 Seiten der [HTTP-Spezifikation](https://www.rfc-editor.org/rfc/rfc9110.pdf) kommen mit einem einzigen Aufruf zurück. Er kann auch Bilder finden und speichern, damit der Agent sie ansehen kann.
 - **Viele Suchmaschinen auf einmal.** SearXNG fragt sie gemeinsam ab, und Ergebnisse, die mehrere Suchmaschinen gefunden haben, sind markiert. Wenn einige ausfallen, steht das in der Ausgabe.
 - **Sauberer Text.** Menüs, Werbung und Cookie-Banner werden möglichst weggelassen, damit der Agent weniger Tokens dafür verbraucht.
 - **Sichtbare Fehler.** Eine Seite, die blockiert bleibt, kommt als `ok: false` mit dem Grund zurück. So hält der Agent sie nicht für den Inhalt.
@@ -140,7 +140,7 @@ Eine gehostete API passt besser, wenn du in großem Umfang scrapst oder Docker n
 - **Suchmaschinen können dich ausbremsen.** Es gibt kein Kontingent, aber sie können eine Adresse sperren, die zu viele Anfragen sendet. Das Skript verteilt sie zeitlich.
 - **Keine sozialen Netzwerke.** Instagram, Facebook, TikTok, LinkedIn, X und Reddit verlangen eine Anmeldung oder blockieren Bots. Der Agent nutzt nur, was die Suchergebnisse zeigen.
 - **Keine Bezahlschranken, keine Anmeldungen.** Der Skill umgeht sie nicht.
-- **Keine Downloads.** Er liest Seiten und Textdateien. Die einzigen Dateien, die er für dich speichert, sind die Screenshots, um die du bittest.
+- **Fast keine Downloads.** Er liest Seiten und Textdateien. Die einzigen Dateien, die er für dich speichert, sind die Bilder, Screenshots und PDFs, um die du bittest.
 
 ## Sicherheit
 
