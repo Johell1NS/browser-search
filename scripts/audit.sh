@@ -37,6 +37,16 @@ ok()   { echo -e "[${GREEN}OK${NC}] $1"; OK_COUNT=$((OK_COUNT + 1)); CHECKS=$((C
 warn() { echo -e "[${YELLOW}⚠${NC}] $1"; WARN_COUNT=$((WARN_COUNT + 1)); CHECKS=$((CHECKS + 1)); }
 fail() { echo -e "[${RED}✗${NC}] $1"; FAIL_COUNT=$((FAIL_COUNT + 1)); CHECKS=$((CHECKS + 1)); PASSED=false; }
 
+# SHA-256 of a text file without its carriage returns: git on Windows can change the line endings (core.autocrlf),
+# and the file is still the same. sha256sum is on Linux and Windows, shasum on macOS. Empty when there is neither.
+text_hash() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    LC_ALL=C tr -d '\r' < "$1" | sha256sum | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    LC_ALL=C tr -d '\r' < "$1" | shasum -a 256 | awk '{print $1}'
+  fi
+}
+
 echo "=================================================="
 echo "  browser-search — Security Audit"
 echo "=================================================="
@@ -53,14 +63,9 @@ HASH_FILE="$REPO_DIR/scripts/camofox/Readability.js.sha256"
 
 if [ -f "$READABILITY" ] && [ -f "$HASH_FILE" ]; then
   EXPECTED_HASH=$(cat "$HASH_FILE" | tr -d '[:space:]')
-  # Cross-platform hash: sha256sum (Linux) or shasum -a 256 (macOS)
-  if command -v sha256sum >/dev/null 2>&1; then
-    ACTUAL_HASH=$(sha256sum "$READABILITY" | awk '{print $1}')
-  elif command -v shasum >/dev/null 2>&1; then
-    ACTUAL_HASH=$(shasum -a 256 "$READABILITY" | awk '{print $1}')
-  else
+  ACTUAL_HASH=$(text_hash "$READABILITY")
+  if [ -z "$ACTUAL_HASH" ]; then
     warn "No sha256sum/shasum found — skipping Readability.js integrity check"
-    ACTUAL_HASH=""
   fi
   if [ -n "$ACTUAL_HASH" ]; then
     if [ "$EXPECTED_HASH" = "$ACTUAL_HASH" ]; then
@@ -70,7 +75,7 @@ if [ -f "$READABILITY" ] && [ -f "$HASH_FILE" ]; then
     fi
   fi
 elif [ -f "$READABILITY" ] && [ ! -f "$HASH_FILE" ]; then
-  warn "Readability.js exists but no hash file. Run: sha256sum scripts/camofox/Readability.js | awk '{print \$1}' > scripts/camofox/Readability.js.sha256"
+  warn "Readability.js exists but no hash file. Run: bash scripts/setup.sh"
 else
   warn "Readability.js not found (may not be installed yet)"
 fi
