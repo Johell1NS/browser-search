@@ -385,6 +385,11 @@ function isFileDownload(reason) {
   return /^file download: /.test(reason || '');
 }
 
+// The browser said why the page did not open (name not found, connection refused...: see net-error.mjs).
+function isNotReachable(reason) {
+  return /^site not reachable: /.test(reason || '');
+}
+
 // The page redirects to this computer or to the local network (see url-validation.mjs): the other browser must not try.
 function isUrlBlocked(reason) {
   return /^URL blocked: /.test(reason || '');
@@ -477,13 +482,15 @@ async function camofoxExpr(url, opts, ctx, steps, start) {
   let str = tryResult('camofox-evaluate', s1);
   if (str !== null) return finish(url, steps, start, ctx, { ok: true, content: str, chars: str.length, source: 'camofox-evaluate' });
 
-  // A file that Firefox downloads instead of showing, or a refused address: a second try would end the same way.
-  if (isFileDownload(s1.reason) || isUrlBlocked(s1.reason)) {
+  // A file that Firefox downloads instead of showing, a refused address or a site that does not open (already tried
+  // twice): another try would end the same way.
+  if (isFileDownload(s1.reason) || isUrlBlocked(s1.reason) || isNotReachable(s1.reason)) {
     return finish(url, steps, start, ctx, { ok: false, content: null, chars: 0, source: 'camofox', reason: s1.reason, blocked: true });
   }
 
   // Second try in a tab left open for a moment, for pages that render late.
   let block2 = null;
+  let failure = null; // of the commands, not of the expression
   const open = await run(CAMOFOX, ['tab', 'open', url, '--wait'], { timeout: t, env: CHILD_ENV });
   const v2 = httpStatusOf(open.data); if (v2 !== null) ctx.httpStatus = v2;
   const stuck2 = interstitialReason(open.data?.interstitial);
@@ -499,10 +506,12 @@ async function camofoxExpr(url, opts, ctx, steps, start) {
     if (typeof page.data?.result === 'string') block2 = blockReason(ctx.httpStatus, page.data.result.length) || wallReason(page.data.result);
     await run(CAMOFOX, ['tab', 'close', open.data.tabId], { timeout: 5000, env: CHILD_ENV });
     if (block2) return blockedPage('camofox-tab', s2, block2);
+    if (s2.failed) failure = s2.reason;
     str = tryResult('camofox-tab', s2);
     if (str !== null) return finish(url, steps, start, ctx, { ok: true, content: str, chars: str.length, source: 'camofox-tab' });
   } else {
-    steps.push({ tool: 'camofox-tab', ok: false, reason: open.reason || 'tab open failed', elapsedMs: open.elapsedMs });
+    failure = open.reason || 'tab open failed';
+    steps.push({ tool: 'camofox-tab', ok: false, reason: failure, elapsedMs: open.elapsedMs });
   }
   const last = smartStringify(s1.data?.result ?? null);
   const loaded = ctx.httpStatus !== null && ctx.httpStatus < 400;
@@ -511,9 +520,11 @@ async function camofoxExpr(url, opts, ctx, steps, start) {
     step.ok = true;
     return finish(url, steps, start, ctx, { ok: true, content: emptyList, chars: emptyList.length, source: step.tool, warning: EMPTY_LIST_WARNING });
   }
+  const where = loaded ? 'a loaded page' : ctx.httpStatus !== null ? `a page with HTTP ${ctx.httpStatus}` : 'the page';
   return finish(url, steps, start, ctx, {
     ok: false, content: last, chars: last?.length || 0, source: 'camofox',
-    reason: loaded ? (exprError ? `expression failed on a loaded page: ${exprError}` : 'expression returned nothing on a loaded page: check the selector') : 'Camofox could not evaluate the expression',
+    reason: !loaded && failure ? failure
+      : exprError ? `expression failed on ${where}: ${exprError}` : `expression returned nothing on ${where}: check the selector`,
     blocked: !loaded,
   });
 }

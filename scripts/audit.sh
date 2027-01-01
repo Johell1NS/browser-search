@@ -6,8 +6,8 @@
 #  Verifies security posture:
 #    - Readability.js integrity (SHA-256)
 #    - package-lock.json presence
-#    - .npmrc configuration
-#    - .gitignore completeness
+#    - .npmrc configuration (missing is an error only in a git clone)
+#    - .gitignore completeness (missing is an error only in a git clone)
 #    - Docker port binding (127.0.0.1)
 #    - API key exposure in files
 #    - npm audit (if node_modules exists)
@@ -107,8 +107,10 @@ if [ -f "$REPO_DIR/.npmrc" ]; then
   else
     warn ".npmrc missing registry pinning"
   fi
-else
+elif [ -e "$REPO_DIR/.git" ]; then
   fail ".npmrc missing — no registry or SSL enforcement"
+else
+  echo "  Not a git clone and no .npmrc: npm uses its own settings"
 fi
 echo ""
 
@@ -128,8 +130,10 @@ if [ -f "$GITIGNORE" ]; then
   if [ $MISSING -eq 0 ]; then
     ok ".gitignore covers sensitive patterns"
   fi
-else
+elif [ -e "$REPO_DIR/.git" ]; then
   fail ".gitignore missing"
+else
+  echo "  Not a git clone: no .gitignore needed"
 fi
 echo ""
 
@@ -154,10 +158,11 @@ if [ -f "$DOCKER_SETUP" ]; then
 fi
 
 if [ -f "$SKILL_MD" ]; then
-  if grep -qE '\-p 127\.0\.0\.1:' "$SKILL_MD"; then
-    ok "SKILL.md uses 127.0.0.1 binding"
-  else
+  # Only the examples that publish a port count: without any there is nothing to check
+  if grep -qE '\-p (0\.0\.0\.0:)?[0-9]+:[0-9]+' "$SKILL_MD"; then
     warn "SKILL.md should use 127.0.0.1 binding in Docker examples"
+  elif grep -qE '\-p 127\.0\.0\.1:' "$SKILL_MD"; then
+    ok "SKILL.md uses 127.0.0.1 binding"
   fi
 fi
 echo ""
@@ -166,8 +171,10 @@ echo ""
 #  CHECK 6 — API key exposure
 # ═════════════════════════════════════════════════════════════════
 echo "─── API Key Exposure ───"
-# Check for hardcoded API keys (not env var references)
-if grep -rnE '(CAMOFOX_API_KEY|CAMOFOX_ADMIN_KEY)\s*=\s*["\x27][a-zA-Z0-9]{10,}' "$REPO_DIR" --include="*.md" --include="*.sh" --include="*.mjs" --include="*.json" 2>/dev/null | grep -v node_modules | grep -v '.git'; then
+# Check for hardcoded API keys (not env var references), in double or single quotes. Only the folders .git and
+# node_modules are left out: the path of the skill can contain "git" too (~/github/...).
+QUOTES="[\"']"
+if grep -rnE "(CAMOFOX_API_KEY|CAMOFOX_ADMIN_KEY)[[:space:]]*=[[:space:]]*${QUOTES}[a-zA-Z0-9]{10,}" "$REPO_DIR" --exclude-dir=.git --exclude-dir=node_modules --include="*.md" --include="*.sh" --include="*.mjs" --include="*.json" 2>/dev/null; then
   fail "Potential hardcoded API key found in repository files"
 else
   ok "No hardcoded API keys found in repository files"
@@ -179,25 +186,31 @@ echo ""
 # ═════════════════════════════════════════════════════════════════
 echo "─── npm audit ───"
 if [ -d "$REPO_DIR/node_modules" ]; then
-  AUDIT_OUTPUT=$(cd "$REPO_DIR" && npm audit --production --json 2>/dev/null || echo '{"metadata":{"vulnerabilities":{"info":999}}}')
-  VULNS=$(echo "$AUDIT_OUTPUT" | python3 -c "
-import sys, json
-try:
-    d = json.load(sys.stdin)
-    v = d.get('metadata', {}).get('vulnerabilities', {})
-    high = v.get('high', 0)
-    critical = v.get('critical', 0)
-    print(f'high={high} critical={critical}')
-except:
-    print('high=0 critical=0')
-" 2>/dev/null || echo "high=0 critical=0")
-  echo "  $VULNS"
-  if echo "$VULNS" | grep -qE 'critical=[1-9]'; then
-    fail "npm audit found critical vulnerabilities"
-  elif echo "$VULNS" | grep -qE 'high=[1-9]'; then
-    warn "npm audit found high vulnerabilities"
+  # npm audit exits with 1 when it finds something: its answer is good anyway. No answer (offline, npm missing): VULNS is empty.
+  # No slash in the code for node: Git Bash can take it for a path and change it.
+  VULNS=$( (cd "$REPO_DIR" && npm audit --omit=dev --json 2>/dev/null || true) | node -e '
+    let text = "";
+    process.stdin.on("data", (d) => { text += d; }).on("end", () => {
+      try {
+        const { metadata, vulnerabilities = {} } = JSON.parse(text);
+        const { high, critical } = metadata.vulnerabilities;
+        if (!Number.isInteger(high) || !Number.isInteger(critical)) return;
+        const names = Object.keys(vulnerabilities).filter((n) => ["high", "critical"].includes(vulnerabilities[n].severity));
+        console.log(`high=${high} critical=${critical} ${names.join(", ")}`.trim());
+      } catch {}
+    });' 2>/dev/null || true)
+  ADVICE="Look for a newer version of the skill. Do not run 'npm audit fix --force': it can install a CloakBrowser that needs a license key"
+  if [ -z "$VULNS" ]; then
+    warn "npm audit gave no answer (no connection?) — vulnerabilities not checked"
   else
-    ok "npm audit clean (no high/critical vulnerabilities)"
+    echo "  $VULNS"
+    if echo "$VULNS" | grep -qE 'critical=[1-9]'; then
+      fail "npm audit found critical vulnerabilities. $ADVICE"
+    elif echo "$VULNS" | grep -qE 'high=[1-9]'; then
+      warn "npm audit found high vulnerabilities. $ADVICE"
+    else
+      ok "npm audit clean (no high/critical vulnerabilities)"
+    fi
   fi
 else
   warn "node_modules not found — run 'npm install' first for full audit"
@@ -209,10 +222,12 @@ echo ""
 # ═════════════════════════════════════════════════════════════════
 echo "─── Version Pinning ───"
 if [ -f "$REPO_DIR/package.json" ]; then
-  if grep -qE '"\^' "$REPO_DIR/package.json"; then
-    warn "package.json uses caret (^) ranges — pin exact versions for reproducibility"
-  else
+  if ! grep -qE '"\^' "$REPO_DIR/package.json"; then
     ok "package.json uses exact versions (no caret ranges)"
+  elif [ -f "$REPO_DIR/package-lock.json" ]; then
+    ok "package-lock.json pins the versions of the caret (^) ranges"
+  else
+    warn "package.json uses caret (^) ranges and there is no package-lock.json to pin them"
   fi
 else
   fail "package.json missing"

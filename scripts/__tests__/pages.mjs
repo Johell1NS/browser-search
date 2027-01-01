@@ -97,11 +97,15 @@ export const PAGES = {
   redirect: { status: 302, headers: { location: '/article' }, body: '', has: ABC },
   meta_refresh: { body: page('<p>Redirecting…</p>', '<meta http-equiv="refresh" content="1;url=/article">'), has: ABC, expr: false },
 
+  // ── Pages that do not open: the reason is the one of the browser ──
+  redirect_loop: { status: 302, headers: { location: '/redirect_loop' }, body: '', want: 'fail', reason: /^site not reachable: .*redirects without end/, cloak: { reason: /ERR_TOO_MANY_REDIRECTS/ }, cloakExpr: { reason: /ERR_TOO_MANY_REDIRECTS/ } },
+
   // ── Text files: short ones are just short ──
   json_short: { type: 'application/json', body: '{"price":12,"name":"ALPHA"}', has: ['ALPHA'], jsonExpr: true, expr: 'JSON.parse(document.body.innerText).name' },
   json_empty: { type: 'application/json', body: '[]', has: ['[]'], expr: false },
   json_as_html: { body: '{"price":12,"name":"ALPHA"}', has: ['ALPHA'], expr: 'JSON.parse(document.body.innerText).name' },
   json_api: { type: 'application/vnd.api+json', body: '{"data":["ALPHA"]}', has: ['ALPHA'], expr: 'JSON.parse(document.body.innerText).data', camofox: DOWNLOAD, camofoxExpr: DOWNLOAD },
+  connection_closed: { reset: true, want: 'fail', reason: /^site not reachable: .*closed the connection/, cloak: { reason: /ERR_CONNECTION_RESET|ERR_EMPTY_RESPONSE/ }, cloakExpr: { reason: /ERR_CONNECTION_RESET|ERR_EMPTY_RESPONSE/ }, auto: { reason: /^site not reachable: .*; cloak: / } },
   text_short: { type: 'text/plain', body: 'ALPHA 1.2.3\n', has: ['ALPHA'] },
   text_404: { type: 'text/plain', status: 404, body: '404: Not Found', want: 'fail', expr: false },
   markdown: { type: 'text/markdown; charset=utf-8', body: `# T\n\n${ABC.map((w) => `${w} ${S}`).join('\n\n')}`, has: ABC, expr: false },
@@ -139,6 +143,7 @@ export const PAGES = {
   only_menu: { body: page(`${menu(30)}<div id="root">Loading…</div><script>1</script>`), want: 'warn', expr: false, auto: {} },
   menu_in_firefox: { body: page(`${menu(30)}<div id="root">Loading…</div><script>if (!/Firefox/.test(navigator.userAgent)) document.getElementById('root').innerHTML = ${JSON.stringify(article())};</script>`), has: ABC, expr: false, camofox: { want: 'warn', has: [] }, auto: {} },
   short_html: { body: page('<h1>Opening hours</h1><p>ALPHA Mon-Fri 9-18.</p>'), want: 'fail', reason: /too short/, expr: false },
+  wrong_encoding: { headers: { 'content-encoding': 'gzip' }, body: 'this is not gzip', want: 'fail', reason: /^site not reachable: .*compressed/, cloak: null, cloakExpr: null },
   password: { status: 401, headers: { 'www-authenticate': 'Basic realm="x"' }, body: page('<h1>401</h1>'), want: 'fail', cloak: { want: 'fail', reason: /user ?name and password/ } },
 
   // ── The value of an expression ──

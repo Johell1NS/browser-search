@@ -52,7 +52,7 @@ exec node <skill_dir>/scripts/camofox/camofox.mjs tab open "<url>" [--wait]
 exec node <skill_dir>/scripts/camofox/camofox.mjs tab snapshot <tabId>
 exec node <skill_dir>/scripts/camofox/camofox.mjs tab click <tabId> <ref>
 exec node <skill_dir>/scripts/camofox/camofox.mjs tab type <tabId> <ref> "<text>" [--submit] [--clear]
-exec node <skill_dir>/scripts/camofox/camofox.mjs tab select <tabId> <ref> "<option label or value>"
+exec node <skill_dir>/scripts/camofox/camofox.mjs tab select <tabId> <ref> "<option name>"
 exec node <skill_dir>/scripts/camofox/camofox.mjs tab press <tabId> <key>
 exec node <skill_dir>/scripts/camofox/camofox.mjs tab scroll <tabId> [dir] [px]
 exec node <skill_dir>/scripts/camofox/camofox.mjs tab navigate <tabId> "<url>"
@@ -63,7 +63,9 @@ exec node <skill_dir>/scripts/camofox/camofox.mjs tab close <tabId>
 
 > **Stale refs:** Re-take a snapshot after every interaction — refs (`e1`, `e2`...) are regenerated. Close each tab you opened with `tab close <tabId>`. `tab close-all` and `stop` also close the tabs of the other agents that are using Camofox: use them only if you are sure that nobody else is.
 
-> **Forms:** `--submit` presses Enter after typing, `--clear` empties the field first. Use `tab select` for native `<select>` menus (combobox refs in the snapshot) and `tab press` for keys such as `Enter`, `Escape`, `Tab`.
+> **Forms:** `--submit` presses Enter after typing, `--clear` empties the field first. Use `tab press` for keys such as `Enter`, `Escape`, `Tab`.
+
+> **Drop-down menus:** always use `tab select`, with the ref of the menu (a `combobox`, or the button that opens it) and the name of the option. It works on the native menus and on those built by the page (Gradio, MUI, Radix, Ant Design...): it opens the menu by itself, so do not open it first. The options have no ref in the snapshot: an element with the same name and a ref is something else (e.g. the header of a table), and clicking it does not choose the option. Capitals and the symbols around the name (flags, asterisks) do not matter; for a native menu the value is accepted too. `selected` in the answer is the option chosen; with a name that is not in the menu, `error` lists its options. If the ref of an open menu has disappeared from the snapshot, `tab press <tabId> Escape` and take a new one.
 
 > **HTTP status:** On Camofox 1.15+, `tab open`, `evaluate`, `snapshot` and `readability` also return `httpStatus` and `navigationOk`. A status of 400 or higher does not always mean failure (some sites serve real content with a 403 after a challenge), so check the content too: `pageChars` is the length of the whole page (a 401, 403, 429 or 503 with a short page is a login, a challenge or a block page). `evaluate` always gives it, with `shortPage`, the text of the page when it is under 3,000 characters: read it to be sure that the expression ran on the right page. An image, a video or a sound gives `media` with its type and no text.
 
