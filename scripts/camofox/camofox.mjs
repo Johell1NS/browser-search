@@ -8,6 +8,7 @@ import * as client from "./camofox-client.mjs";
 import { MAIN_WAIT_MS, ONLY_MENU_CHARS, withExprError, XML_PAGE_FN } from "./page-clone.mjs";
 import { netError } from "./net-error.mjs";
 import { selectOption } from "./select-option.mjs";
+import { isEmptyList, isEmptyResult } from "../lib/expr-result.mjs";
 import { INCOMPLETE, PAGE_STATUS_EXPR, passInterstitial } from "../lib/interstitial.mjs";
 import { acquireLock, eventSince, lastSeen, lockedByOthers, markEvent } from "../lib/coordination.mjs";
 import { blockedRedirect } from "../cloak/lib/url-validation.mjs";
@@ -754,9 +755,15 @@ function whyNotRun(status, code) {
   return "return and await work only inside a function: (() => { ...; return value; })() or (async () => { ... })()";
 }
 
+// Un'espressione durata di piu' ha gia' aspettato la pagina.
+const OWN_WAIT_MS = 3000;
+
 // Espressione di chi chiama: { result } oppure { result: null, exprError }. Il server risponde a ogni errore con
 // un 500 (o 400) senza motivo, uguale a quello di un guasto: se la tab risponde ancora, l'errore e' dell'espressione.
-async function evaluateExpr(tabId, expression) {
+// wait: attesa prima di ripetere, una volta sola, un'espressione che non ha trovato niente o e' fallita, perche' la pagina
+// puo' non aver ancora disegnato cio' che cerca. Non serve se il codice e' sbagliato o se ha gia' aspettato da sola.
+async function evaluateExpr(tabId, expression, wait = null) {
+  const start = Date.now();
   let result;
   try {
     result = (await client.evaluate(tabId, withExprError(expression)))?.result ?? null;
@@ -764,8 +771,12 @@ async function evaluateExpr(tabId, expression) {
     if (![400, 500].includes(err.status) || (await client.evaluate(tabId, "1").catch(() => null))?.result !== 1) throw err;
     return { result: null, exprError: whyNotRun(err.status, expression) };
   }
-  if (typeof result?.__bsExprError === "string") return { result: null, exprError: result.__bsExprError.slice(0, 300) };
-  return { result };
+  const failed = typeof result?.__bsExprError === "string";
+  if (wait && (failed || isEmptyResult(result) || isEmptyList(result)) && Date.now() - start < OWN_WAIT_MS) {
+    await wait();
+    return evaluateExpr(tabId, expression);
+  }
+  return failed ? { result: null, exprError: result.__bsExprError.slice(0, 300) } : { result };
 }
 
 async function cmdReadability(urls, { minChars = 0 } = {}) {
@@ -788,6 +799,7 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
       let consentBanner = '';
       let kind = null;
       let mainChars = null;
+      let frames = [];
 
       await withRecoverableTab(url, async (tabId, tab) => {
         navInfo = navStatus(tab);
@@ -887,6 +899,8 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
           renderedText = fuller.text;
           partial = true;
         }
+        // Il testo dei frame di altri siti non si vede da qui: lo legge smart-extract.mjs dal loro indirizzo.
+        if (!(navInfo.httpStatus >= 400)) frames = await client.contentFrames(tabId);
       }, { waitMs: 2000 });
 
       const item = { url, readability: readabilityResult, snapshot: snapshotResult, ...navInfo };
@@ -896,6 +910,7 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
       else if (xml) item.error = BAD_XML;
       if (kind?.media) item.media = kind.media;
       if (kind?.text) item.textFile = true;
+      if (frames.length) item.frames = frames;
       if (mainChars !== null && mainChars < ONLY_MENU_CHARS) item.onlyMenu = mainChars;
       if (renderedText) item.renderedText = renderedText;
       // Con un errore HTTP serve la lunghezza di tutta la pagina: una pagina corta e' il blocco, non il contenuto.
@@ -927,10 +942,15 @@ async function cmdEvaluate(url, expression) {
       await client.evaluate(tabId, PDF_TO_PAGE_EXPR);
       return Object.assign(item, await evaluateExpr(tabId, expression));
     }
-    if ((await readXml(tabId))?.malformed) return { url, result: null, xmlError: BAD_XML, ...navStatus(tab) };
-    const media = (await client.pageKind(tabId))?.media;
-    if (media) return { url, result: null, media, ...navStatus(tab) };
-    const item = { url, ...(await evaluateExpr(tabId, expression)), ...navStatus(tab) };
+    const xml = await readXml(tabId);
+    if (xml?.malformed) return { url, result: null, xmlError: BAD_XML, ...navStatus(tab) };
+    const kind = await client.pageKind(tabId);
+    if (kind?.media) return { url, result: null, media: kind.media, ...navStatus(tab) };
+    // Un file di testo (JSON, CSV...) o un XML non cambia piu': aspettare non serve. Per le pagine restano 4 s della
+    // scadenza interna per ripetere l'espressione e leggere il testo.
+    const wait = xml || kind?.text ? null
+      : () => client.waitForQuiet(tabId, 1000, Math.min(3000, deadlineMs > 0 ? deadlineMs - process.uptime() * 1000 - 4000 : Infinity));
+    const item = { url, ...(await evaluateExpr(tabId, expression, wait)), ...navStatus(tab) };
     // Il risultato non dice se la pagina e' quella giusta: un blocco si riconosce dal suo testo, che e' breve.
     try {
       const text = (await client.pageText(tabId)).text.trim();

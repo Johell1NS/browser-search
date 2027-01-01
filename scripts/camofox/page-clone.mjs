@@ -118,6 +118,30 @@ export const EMBEDDED_TEXT_EXPR = `(() => {
   return parts.filter(Boolean).join('\\n\\n');
 })()`;
 
+// Addresses of the frames that are never content: consent boxes, captchas, advertising.
+export const APART_FRAME = /consent|cookie|privacy|cmp|captcha|turnstile|challenge|doubleclick|googlesyndication|adservice/i;
+// The addresses of the frames that can hold a part of the page: many sites put there what comes from somebody else (the
+// description written by a seller, a list, a table). The page cannot read the ones of other sites: see lib/frames.mjs.
+// size(el) gives [width, height] without the border, or null for a frame that is not shown. Small frames, side boxes and the standard sizes of
+// the advertising banners are left out. The height is often low at first, and grows when the frame has loaded. The largest
+// comes first: where a page is made of frames only, the others are its menus.
+export const FRAMES_FN = `((size, base) => {
+  const banner = /^(300x(50|100|250|600|1050)|320x(50|100|480)|336x280|(120|160)x600|250x250|468x60|728x90|930x180|970x(90|250)|980x120)$/;
+  const found = new Map();
+  for (const el of document.querySelectorAll('iframe[src], frame[src]')) {
+    try {
+      if (el.closest('nav, aside, footer, dialog, noscript, template, [role="navigation"], [role="complementary"], [role="contentinfo"], [role="dialog"]')) continue;
+      const box = size(el);
+      if (!box || box[0] * box[1] < 20000 || banner.test(box.map(Math.round).join('x'))) continue;
+      const url = new URL(el.getAttribute('src'), base);
+      url.hash = '';
+      if (/^https?:$/.test(url.protocol) && !${APART_FRAME}.test(url.href) && url.href !== base.split('#')[0] && !found.has(url.href)) found.set(url.href, box[0] * box[1]);
+    } catch (e) {}
+  }
+  return [...found].sort((a, b) => b[1] - a[1]).map(([url]) => url);
+})`;
+export const FRAMES_EXPR = `${FRAMES_FN}((el) => (el.checkVisibility && !el.checkVisibility({ visibilityProperty: true }) ? null : [el.clientWidth, el.clientHeight]), document.baseURI)`;
+
 // How much text the page shows apart from its menus, header, footer and banners, and whether more can still come
 // (grows: it has scripts, or it is about to open another page). A page that draws its content by script shows for some
 // seconds only its menu, which is long enough to look like the content.

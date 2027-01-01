@@ -49,6 +49,18 @@ const TESTS = {
   '--expr without an expression': async () => {
     assert.match((await smart(URL1, '--expr')).out.error, /--expr needs an expression/);
   },
+  '--find and --around': async () => {
+    const error = async (...args) => (await smart(URL1, ...args)).out.error;
+    assert.match(await error('--find'), /--find needs the words/);
+    assert.match(await error('--find', ' '), /--find needs the words/);
+    assert.match(await error('--find', 'x', '--expr', 'y'), /cannot be used together/);
+    assert.match(await error('--around', '3'), /--around is the number of lines around those found with --find/);
+    assert.match(await error('--find', 'x', '--around', '50'), /--around goes from 0 to 20/);
+    assert.match(await error('--find', 'x|'), /finds every line/);
+    // Words that look like an option of this command.
+    const r = await smart('foo', '--find', '--timeout', '--find=--expr', '--no-escalate');
+    assert.match(r.out.results[0].reason, /^invalid URL/);
+  },
   'addresses: the scheme is added, what is not an address is reported in its place': async () => {
     const r = await smart('http:///go/x', 'foo', 'file:///etc/hosts', '--no-escalate');
     assert.equal(r.out.results.length, 3);

@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { splitEquals, unknownOption, wholeNumber, withScheme } from './lib/args.mjs';
 import { fileName, WIKIMEDIA_PX, wikimediaPreview } from './lib/image-address.mjs';
 import { imageFormat, imageInfo } from './lib/image-info.mjs';
+import { openUrl, requestError } from './lib/request.mjs';
 import { waitForChallenge } from './cloak/challenges.mjs';
 import { blockedRedirect, blockedUrl } from './cloak/lib/url-validation.mjs';
 
@@ -19,7 +20,6 @@ const VERSION = (() => {
 
 const HOSTS_TOGETHER = 4;
 const SAME_HOST_PAUSE_MS = 500;
-const MAX_REDIRECTS = 5;
 // A site that says "too many requests" often says how long to wait: a short time is waited, up to this total for each
 // site, because many shell tools stop a command after 120 s.
 const MAX_WAIT_MS = 15000;
@@ -126,21 +126,8 @@ function httpError(status, headers) {
 async function download(url, opts) {
   const signal = AbortSignal.timeout(opts.timeout);
   try {
-    let at = url;
-    let res;
-    for (let hop = 0; ; hop++) {
-      res = await fetch(at, { headers: { accept: ACCEPT }, redirect: 'manual', signal });
-      const to = res.status >= 300 && res.status < 400 && res.headers.get('location');
-      if (!to) break;
-      await res.body?.cancel();
-      if (hop === MAX_REDIRECTS || !URL.canParse(to, at)) throw new Refused('too many redirects, or a wrong one', { retry: true });
-      const next = new URL(to, at).href;
-      // Every step is checked before it is opened.
-      const blocked = await blockedRedirect(at, next);
-      if (blocked) throw new Refused(blocked);
-      if (!/^https?:/i.test(next)) throw new Refused(`redirect to an address that is not of the web (${next.slice(0, 80)})`);
-      at = next;
-    }
+    const { res, error, final } = await openUrl(url, { headers: { accept: ACCEPT }, signal });
+    if (error) throw new Refused(error, { retry: !final });
     if (!res.ok) {
       await res.body?.cancel();
       throw httpError(res.status, res.headers);
@@ -164,10 +151,8 @@ async function download(url, opts) {
     return check(Buffer.concat(chunks), type);
   } catch (err) {
     if (err instanceof Refused) throw err;
-    if (err.name === 'TimeoutError' || err.name === 'AbortError') throw new Refused(`no complete answer in ${Math.round(opts.timeout / 1000)} s`, { retry: true, limited: true });
-    const code = err.cause?.code || err.cause?.message || err.message;
-    if (code === 'ENOTFOUND') throw new Refused('the site does not exist (ENOTFOUND)');
-    throw new Refused(`connection failed (${code})`, { retry: true });
+    const { code, text } = requestError(err, opts.timeout);
+    throw new Refused(text, { retry: code !== 'ENOTFOUND', limited: code === 'TIMEOUT' });
   }
 }
 

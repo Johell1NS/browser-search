@@ -6,6 +6,10 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { splitEquals, unknownOption, wholeNumber, withScheme } from './lib/args.mjs';
 import { eventSince, lockedByOthers, RUN_ID, serviceKey } from './lib/coordination.mjs';
+import { canReadHtml, closeReaders, readDirect } from './lib/direct.mjs';
+import { isEmptyList, isEmptyResult } from './lib/expr-result.mjs';
+import { finder } from './lib/find.mjs';
+import { addFrames, framesLeft } from './lib/frames.mjs';
 import { interstitialReason } from './lib/interstitial.mjs';
 import { snapshotToText } from './lib/snapshot-text.mjs';
 import { blockedUrl } from './cloak/lib/url-validation.mjs';
@@ -25,7 +29,7 @@ try {
 } catch {}
 
 function help() {
-  process.stderr.write(`smart-extract v${VERSION} — content extraction, Camofox first, CloakBrowser when needed
+  process.stderr.write(`smart-extract v${VERSION} — content extraction: a plain request first, then Camofox, then CloakBrowser
 
 USAGE:
   smart-extract.mjs <url1> [url2 ...] [--expr "<js>"] [options]
@@ -34,6 +38,10 @@ USAGE:
 OPTIONS:
   --expr "<js>"         Evaluate a JS expression on each page instead of reading it.
                         DOM element → its text; object → JSON; string/number → as is.
+  --find "<words>"      Give only the lines that hold the words, with some lines around. Capitals do not
+                        matter; "a|b" finds both, and regular expressions are accepted. It can be
+                        repeated: "missing" lists the ones not found. It works on every page, PDFs too.
+  --around <n>          Lines before and after each line found (default: 1, at most 20).
   --min-chars <n>       Minimum characters for a valid page (default: 300, not with --expr).
   --max-chars <n>       Cut each content to n characters (default: 0 = no limit).
   --max-total <n>       Keep the whole output within n bytes (default: 0 = no limit): the short
@@ -42,6 +50,8 @@ OPTIONS:
                         tabs loading together can crash Camofox on low-end hardware.
                         CloakBrowser always loads up to 2 pages at once.
   --no-escalate         Do not retry failed URLs with CloakBrowser.
+  --no-direct           Always open the pages in a browser, without trying a plain request first.
+                        For a page read with source "direct" that seems incomplete.
   --wait <ms>           Max extra wait for JS rendering in CloakBrowser (default: 2000).
   --timeout <ms>        Per-URL timeout budget (default: 60000). CloakBrowser gets half
                         of it to load each page; a page still loading by then is read
@@ -49,11 +59,17 @@ OPTIONS:
   --verbose             Diagnostic logs on stderr.
 
 BEHAVIOR:
-  - Every URL goes through Camofox (readability → rendered text → snapshot, one page load).
+  - Every URL is first asked with a plain request, several sites together and without a browser. The answer is used
+    (source "direct") when it is surely complete: a text file, a feed, or a page whose HTML holds its article.
+    All the others go to the browsers, and the step "direct" says why: it is normal. Not with --expr.
+  - With --find a page where a plain request finds nothing is read again with a browser, before saying so.
+  - Camofox reads them (readability → rendered text → snapshot, one page load).
     A PDF is read from the browser's PDF viewer, every page (source "camofox-pdf"). With --expr the
     page holds only that text: use document.body.innerText, a PDF has no elements to select.
-  - A feed (RSS, Atom), a sitemap or another XML is returned as its source (source "camofox-xml"). With --expr
+  - A feed (RSS, Atom), a sitemap or another XML is returned as its source (source "direct" or "camofox-xml"). With --expr
     document.body.innerText holds that source and the selectors find the XML elements (item, entry, loc...).
+  - The text of the frames of a page is added at the end of its content, after "[Frame of the page: <address>]".
+    A "warning" gives the addresses of those that could not be read. Not with --expr.
   - Every URL that fails is retried automatically with CloakBrowser, all in one browser.
     HTTP 403, 429 or 503 with a short page is a failure too: it is a challenge or a block page.
     The Anubis verification and the cookie page of YouTube/Google are passed (cookies refused) before reading.
@@ -114,21 +130,6 @@ function run(cmd, args, opts = {}) {
       resolve({ exitCode: -1, elapsedMs: Date.now() - start, data: null, failed: true, reason: e.message, stderr: e.message });
     });
   });
-}
-
-function isEmptyResult(v) {
-  if (v == null) return true;
-  if (typeof v === 'string' && v.trim() === '') return true;
-  if (Array.isArray(v) && v.length === 0) return true;
-  if (typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 0) return true;
-  return false;
-}
-
-// An empty list or object (also as a JSON string): the expression ran and found zero elements. Unlike
-// null or '' it can be the right answer, e.g. an API with no results.
-function isEmptyList(v) {
-  if (typeof v === 'string') return ['[]', '{}'].includes(v.trim());
-  return v != null && typeof v === 'object' && Object.keys(v).length === 0;
 }
 
 const EMPTY_LIST_WARNING = 'the expression returned an empty list (0 elements): normal if the page or API has no results; if you expected some, check the selector, or the elements may need a login or a consent click';
@@ -251,12 +252,22 @@ function toInt(args, flag, def, unit) {
   return value;
 }
 
-const VALUE_FLAGS = new Set(['--expr', '--min-chars', '--max-chars', '--max-total', '--concurrency', '--wait', '--timeout']);
-const SWITCHES = ['--no-escalate', '--fallback', '--verbose', '--help'];
+const MAX_AROUND = 20;
+const VALUE_FLAGS = new Set(['--expr', '--find', '--around', '--min-chars', '--max-chars', '--max-total', '--concurrency', '--wait', '--timeout']);
+const SWITCHES = ['--no-direct', '--no-escalate', '--fallback', '--verbose', '--help'];
 
 function parseArgs() {
-  const all = splitEquals(process.argv.slice(2));
-  if (all.includes('--help') || all.length === 0) help();
+  // The words of --find are taken first, as they are: they can look like an option ("--timeout").
+  const words = [];
+  const others = [];
+  for (let argv = process.argv.slice(2); argv.length;) {
+    const a = argv.shift();
+    if (a === '--find') words.push(argv.shift() ?? '');
+    else if (a.startsWith('--find=')) words.push(a.slice(7));
+    else others.push(a);
+  }
+  const all = splitEquals(others);
+  if (all.includes('--help') || (all.length === 0 && !words.length)) help();
 
   const exprIdx = all.indexOf('--expr');
   const urls = [];
@@ -267,6 +278,17 @@ function parseArgs() {
     urls.push(withScheme(all[i]));
   }
   if (exprIdx >= 0 && !all[exprIdx + 1]?.trim()) argError('--expr needs an expression');
+  const around = toInt(all, '--around', 1, 'lines');
+  let find = null;
+  if (words.length) {
+    if (words.some((w) => !w.trim())) argError('--find needs the words to look for');
+    if (exprIdx >= 0) argError('--find and --expr cannot be used together: --find looks for words in the text, --expr runs a script in the page');
+    if (around > MAX_AROUND) argError(`--around goes from 0 to ${MAX_AROUND} lines: to read more of the page leave --find out`);
+    const made = finder(words, around);
+    if (made.error) argError(made.error);
+    find = made.find;
+    warnings.push(...made.notes);
+  } else if (all.includes('--around')) argError('--around is the number of lines around those found with --find, that is missing');
   const timeout = toInt(all, '--timeout', 60000, 'milliseconds');
   if (timeout < 1000) argError(`--timeout is in milliseconds: ${timeout} seconds are ${timeout * 1000}`);
   const maxTotal = toInt(all, '--max-total', 0, 'bytes');
@@ -276,8 +298,10 @@ function parseArgs() {
   return {
     urls,
     expr: exprIdx >= 0 && exprIdx + 1 < all.length ? all[exprIdx + 1] : null,
+    find,
     fallback: all.includes('--fallback'),
     escalate: !all.includes('--no-escalate'),
+    direct: !all.includes('--no-direct'),
     minChars: toInt(all, '--min-chars', 300),
     maxChars: toInt(all, '--max-chars', 0),
     maxTotal,
@@ -488,30 +512,33 @@ async function camofoxExpr(url, opts, ctx, steps, start) {
     return finish(url, steps, start, ctx, { ok: false, content: null, chars: 0, source: 'camofox', reason: s1.reason, blocked: true });
   }
 
-  // Second try in a tab left open for a moment, for pages that render late.
-  let block2 = null;
+  // The command failed (tab lost, timeout...): second try in another tab. When the expression ran and found nothing,
+  // camofox.mjs has already waited for what the page draws late: opening the page again would give the same answer.
   let failure = null; // of the commands, not of the expression
-  const open = await run(CAMOFOX, ['tab', 'open', url, '--wait'], { timeout: t, env: CHILD_ENV });
-  const v2 = httpStatusOf(open.data); if (v2 !== null) ctx.httpStatus = v2;
-  const stuck2 = interstitialReason(open.data?.interstitial);
-  if (stuck2) {
-    await run(CAMOFOX, ['tab', 'close', open.data.tabId], { timeout: 5000, env: CHILD_ENV });
-    return blockedPage('camofox-tab', open, stuck2);
-  }
-  if (open.data?.tabId) {
-    const s2 = await run(CAMOFOX, ['tab', 'evaluate', open.data.tabId, opts.expr], { timeout: 15000, env: CHILD_ENV });
-    s2.elapsedMs += open.elapsedMs;
-    // The result counts only if the page is not a block or challenge page, also when it is served with HTTP 200.
-    const page = await run(CAMOFOX, ['tab', 'evaluate', open.data.tabId, "document.body ? document.body.innerText.trim().slice(0, 3000) : ''"], { timeout: 5000, env: CHILD_ENV });
-    if (typeof page.data?.result === 'string') block2 = blockReason(ctx.httpStatus, page.data.result.length) || wallReason(page.data.result);
-    await run(CAMOFOX, ['tab', 'close', open.data.tabId], { timeout: 5000, env: CHILD_ENV });
-    if (block2) return blockedPage('camofox-tab', s2, block2);
-    if (s2.failed) failure = s2.reason;
-    str = tryResult('camofox-tab', s2);
-    if (str !== null) return finish(url, steps, start, ctx, { ok: true, content: str, chars: str.length, source: 'camofox-tab' });
-  } else {
-    failure = open.reason || 'tab open failed';
-    steps.push({ tool: 'camofox-tab', ok: false, reason: failure, elapsedMs: open.elapsedMs });
+  if (s1.failed) {
+    let block2 = null;
+    const open = await run(CAMOFOX, ['tab', 'open', url, '--wait'], { timeout: t, env: CHILD_ENV });
+    const v2 = httpStatusOf(open.data); if (v2 !== null) ctx.httpStatus = v2;
+    const stuck2 = interstitialReason(open.data?.interstitial);
+    if (stuck2) {
+      await run(CAMOFOX, ['tab', 'close', open.data.tabId], { timeout: 5000, env: CHILD_ENV });
+      return blockedPage('camofox-tab', open, stuck2);
+    }
+    if (open.data?.tabId) {
+      const s2 = await run(CAMOFOX, ['tab', 'evaluate', open.data.tabId, opts.expr], { timeout: 15000, env: CHILD_ENV });
+      s2.elapsedMs += open.elapsedMs;
+      // The result counts only if the page is not a block or challenge page, also when it is served with HTTP 200.
+      const page = await run(CAMOFOX, ['tab', 'evaluate', open.data.tabId, "document.body ? document.body.innerText.trim().slice(0, 3000) : ''"], { timeout: 5000, env: CHILD_ENV });
+      if (typeof page.data?.result === 'string') block2 = blockReason(ctx.httpStatus, page.data.result.length) || wallReason(page.data.result);
+      await run(CAMOFOX, ['tab', 'close', open.data.tabId], { timeout: 5000, env: CHILD_ENV });
+      if (block2) return blockedPage('camofox-tab', s2, block2);
+      if (s2.failed) failure = s2.reason;
+      str = tryResult('camofox-tab', s2);
+      if (str !== null) return finish(url, steps, start, ctx, { ok: true, content: str, chars: str.length, source: 'camofox-tab' });
+    } else {
+      failure = open.reason || 'tab open failed';
+      steps.push({ tool: 'camofox-tab', ok: false, reason: failure, elapsedMs: open.elapsedMs });
+    }
   }
   const last = smartStringify(s1.data?.result ?? null);
   const loaded = ctx.httpStatus !== null && ctx.httpStatus < 400;
@@ -583,6 +610,7 @@ async function camofoxRead(url, opts, ctx, steps, start) {
     if (!poor) {
       const r = finish(url, steps, start, ctx, { ok: true, content: c.content, chars: c.content.length, title, ...meta, source: c.source });
       if (c.pdf) r.pdf = c.pdf;
+      if (item.frames) r.frames = item.frames;
       if (item.onlyMenu !== undefined) {
         addWarning(r, onlyMenuWarning(item.onlyMenu));
         r.weak = true;
@@ -723,6 +751,7 @@ async function processCloak(urls, opts) {
     if (it.challenge && !it.challengeResolved) r.challenge = { ...it.challenge, resolved: false };
     if (poor) r.reason = poor;
     else {
+      if (it.frames) r.frames = it.frames;
       if (opts.expr && isEmptyList(it.content)) addWarning(r, EMPTY_LIST_WARNING);
       if (it.httpStatus >= 400 && !it.challengeResolved) addWarning(r, httpWarning(it.httpStatus));
       if (!opts.expr && it.onlyMenu !== undefined) {
@@ -732,6 +761,52 @@ async function processCloak(urls, opts) {
     }
     return r;
   });
+}
+
+// ── Plain request ────────────────────────────────────────────────────────────
+
+const SITES_TOGETHER = 6;
+const SAME_SITE_PAUSE_MS = 300;
+
+// { result } when the page needs no browser, otherwise { step }: why it does. Both when --find found nothing: the browser
+// has the last word, and the result is good if it cannot open the page.
+async function processDirect(url, opts) {
+  const start = Date.now();
+  const d = await readDirect(url);
+  const elapsedMs = Date.now() - start;
+  const status = d.httpStatus === null ? {} : { httpStatus: d.httpStatus };
+  const done = (fields, step) => ({ result: { url, ...fields, source: 'direct', steps: [{ tool: 'direct', ...step, elapsedMs }], elapsedMs, ...status } });
+  if (d.media) return done(mediaResult(url, d.media), { ok: false, reason: mediaReason(d.media) });
+  if (d.final) return done({ ok: false, content: null, chars: 0, reason: d.reason, final: true }, { ok: false, reason: d.reason });
+  // A text file is read whole: a short one is just a short file.
+  const poor = d.ok ? isPoorContent(d.text, d.textFile ? 1 : opts.minChars, url) : d.reason;
+  if (poor) return { step: { tool: 'direct', ok: false, reason: poor, elapsedMs }, siteFails: d.siteFails };
+  const { result } = done({ ok: true, content: d.text, chars: d.text.length, title: d.title, ...pageMeta(d), ...(d.frames ? { frames: d.frames } : {}) }, { ok: true, reason: null });
+  const found = withFind(await withFrames(result), opts);
+  if (found.matches !== 0 || d.textFile) return { result: found };
+  return { result: found, step: { tool: 'direct', ok: false, reason: 'nothing found with --find in the text read without a browser', elapsedMs } };
+}
+
+// The sites together, the pages of the same site one at a time. toBrowser(item, step) is called at once for each page that
+// needs a browser: it starts while the others are still being asked for.
+async function readWithoutBrowser(todo, opts, toBrowser) {
+  const sites = new Map();
+  for (const item of todo) {
+    const { host } = new URL(item.u);
+    sites.set(host, [...(sites.get(host) || []), item]);
+  }
+  await pool([...sites.values()], SITES_TOGETHER, async (items) => {
+    let refused = null;
+    for (const [n, item] of items.entries()) {
+      if (refused) { toBrowser(item, { tool: 'direct', ok: false, reason: `not tried: another page of the site gave ${refused}`, elapsedMs: 0 }); continue; }
+      if (n) await new Promise((done) => setTimeout(done, SAME_SITE_PAUSE_MS));
+      const { result, step, siteFails } = await processDirect(item.u, opts);
+      if (result) results[item.i] = result;
+      if (step) toBrowser(item, step);
+      if (siteFails) refused = step.reason;
+    }
+  });
+  await closeReaders();
 }
 
 // ── Orchestration ────────────────────────────────────────────────────────────
@@ -748,6 +823,31 @@ async function pool(items, n, fn) {
     }
   };
   await Promise.all(Array.from({ length: Math.min(n, items.length) }, worker));
+}
+
+// The text of the frames of the page goes at the end of its content (see lib/frames.mjs).
+async function withFrames(r) {
+  if (!r?.ok || !r.frames) return r;
+  const { frames, ...out } = r;
+  const { content, warning } = await addFrames(r.content, frames, r.url);
+  if (warning) addWarning(out, warning);
+  return { ...out, content, chars: content.length };
+}
+
+// For the pages read with a browser, all together at the end: those read without one have them already.
+async function readFrames() {
+  results = await Promise.all(results.map(withFrames));
+  await closeReaders();
+}
+
+// --find: the lines found take the place of the content, whatever it was read with. "chars" stays the length of the whole text.
+function withFind(r, { find }) {
+  if (!find || !r?.ok || r.matches !== undefined) return r;
+  const { error, ...found } = find(r.content, { csv: /\.csv$/i.test(new URL(r.url).pathname) });
+  if (error) return { ...r, ok: false, content: null, reason: error, final: true };
+  const out = { ...r, ...found };
+  if (!found.matches) addWarning(out, `nothing found with --find in the text of the page (${r.chars} characters, usually without menus and side columns): try other words, or only a part of them`);
+  return out;
 }
 
 // Never half of a character made of two codes (an emoji): alone it is not valid text.
@@ -777,9 +877,11 @@ function fit(build, max) {
   return best;
 }
 
-function output(obj, { maxChars, maxTotal }) {
+function output(obj, opts) {
+  const { maxChars, maxTotal } = opts;
   const res = obj.results.map((r) => {
-    const { blocked, final, weak, ...rest } = cut(r, maxChars || Infinity);
+    const { blocked, final, weak, frames, ...rest } = cut(withFind(r, opts), maxChars || Infinity);
+    if (frames && rest.ok) addWarning(rest, framesLeft(frames, 'interrupted'));
     if (rest.ok && rest.content?.includes('ref: <Node>')) addWarning(rest, 'the expression returned page elements ("ref: <Node>"): return their text instead (e.g. el.innerText)');
     return rest;
   });
@@ -831,12 +933,14 @@ async function main() {
       const cloak = await processCloak(todo.map(({ u }) => u), opts);
       cloak.forEach((c, k) => { results[todo[k].i] = c; });
     }
+    await readFrames();
     output({ ok: true, mode: 'fallback', results }, opts);
     return;
   }
 
-  // Storage cleanup and browser start once, before the per-URL commands.
-  if (todo.length) {
+  // Storage cleanup and browser start once, before the first page that needs Camofox.
+  let prepared = null;
+  const prepare = async () => {
     // 100s: enough for the slowest repair (test tab 8s + browser restart + test tab 20s + container restart +
     // new browser). A healthy Camofox takes a few seconds, a container restart alone about 40.
     const prep = await run(CAMOFOX, ['prepare'], { timeout: 100000 });
@@ -846,12 +950,39 @@ async function main() {
       // The reason can carry a hint on how to fix it (e.g. a busy port): keep it whole.
       if (opts.escalate) markCamofoxStuck(String(prep.reason).split('\n')[0].slice(0, 600));
     }
-  }
+  };
 
   if (opts.concurrency > 1) CHILD_ENV.CAMOFOX_NO_RECOVERY = '1';
-  await pool(todo, opts.concurrency, async ({ u, i }) => {
-    results[i] = await processCamofox(u, opts);
-  });
+  const waiting = [];
+  const lanes = [];
+  const lane = async () => {
+    await (prepared ??= prepare());
+    while (waiting.length) {
+      const { u, i, step } = waiting.shift();
+      let r = await processCamofox(u, opts);
+      const direct = results[i]; // only with --find, when it found nothing
+      if (direct && (!r.ok || r.weak)) {
+        r = { ...direct, steps: r.steps };
+        addWarning(r, 'the page was read only without a browser, because Camofox could not read it: what a script adds is not there');
+      }
+      results[i] = step ? { ...r, steps: [step, ...r.steps] } : r;
+    }
+  };
+  let running = 0;
+  const toCamofox = (item, step) => {
+    waiting.push({ ...item, step });
+    if (running >= opts.concurrency) return;
+    running++;
+    const done = lane().finally(() => { running--; });
+    done.catch(() => {}); // seen below, when all the lanes are waited for
+    lanes.push(done);
+  };
+  if (opts.direct && !opts.expr) await readWithoutBrowser(todo, opts, toCamofox);
+  else todo.forEach((item) => toCamofox(item));
+  await Promise.all(lanes);
+  if (!canReadHtml && results.some((r) => r?.steps.some((s) => s.reason === 'linkedom is not installed'))) {
+    warnings.push(`linkedom is not installed: the pages were all opened in a browser, which is slower. Run 'npm install' in the skill dir (${skillDir}).`);
+  }
 
   const toEscalate = opts.escalate
     ? todo.map(({ i }) => ({ r: results[i], i })).filter(({ r }) => r.weak || (!r.ok && !r.final && (!opts.expr || r.blocked)))
@@ -871,9 +1002,10 @@ async function main() {
     });
   }
 
+  await readFrames();
   output({
     ok: true,
-    mode: toEscalate.length ? 'full-auto' : 'camofox',
+    mode: toEscalate.length ? 'full-auto' : todo.length && !prepared ? 'direct' : 'camofox',
     ...(toEscalate.length ? { escalated: toEscalate.length } : {}),
     results,
   }, opts);

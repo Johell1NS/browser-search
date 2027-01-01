@@ -11,7 +11,7 @@ import { blockedRedirect, localAllowed, validateUrlWithDns } from './lib/url-val
 import { RateLimiter } from './lib/rate-limiter.mjs';
 import { acquireSession } from './lib/session.mjs';
 import { splitEquals, unknownOption, wholeNumber } from '../lib/args.mjs';
-import { ADD_LEAD_FN, ADD_PANELS_FN, ARTICLE_TEXT_FN, CLEAN_CLONE_EXPR, EMBEDDED_TEXT_EXPR, FULLER_TEXT_FN, MAIN_MIN_CHARS, MAIN_TEXT_EXPR, MAIN_WAIT_MS, ONLY_MENU_CHARS, PAGE_KIND_EXPR, PAGE_TEXT_EXPR, RESTORE_TABLES_FN, XML_PAGE_FN, domToText } from '../camofox/page-clone.mjs';
+import { ADD_LEAD_FN, ADD_PANELS_FN, ARTICLE_TEXT_FN, CLEAN_CLONE_EXPR, APART_FRAME, EMBEDDED_TEXT_EXPR, FRAMES_EXPR, FULLER_TEXT_FN, MAIN_MIN_CHARS, MAIN_TEXT_EXPR, MAIN_WAIT_MS, ONLY_MENU_CHARS, PAGE_KIND_EXPR, PAGE_TEXT_EXPR, RESTORE_TABLES_FN, XML_PAGE_FN, domToText } from '../camofox/page-clone.mjs';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -268,7 +268,7 @@ async function waitForPageText(page, maxMs) {
 async function otherFramesText(page) {
   const parts = [];
   for (const frame of page.frames().slice(1, 15)) {
-    if (/consent|cookie|privacy|cmp|captcha|turnstile|challenge|doubleclick|googlesyndication|adservice/i.test(frame.url())) continue;
+    if (APART_FRAME.test(frame.url())) continue;
     const text = await withTimeout(frame.evaluate(() => {
       let own = false;
       try { own = !!window.parent.document; } catch {}
@@ -529,6 +529,9 @@ async function fetchInContext(context, url, opts, existingPage = null) {
           format = 'text';
         }
       }
+      // Their text is read by smart-extract.mjs, see lib/frames.mjs.
+      const frames = await page.evaluate(FRAMES_EXPR).catch(() => []);
+      if (frames.length) meta.frames = frames;
     } else {
       content = await pageText(page);
     }

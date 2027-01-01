@@ -33,7 +33,7 @@
 
 <br>
 
-Britannica가 첫 번째 브라우저를 차단하자, 스크립트가 같은 호출 안에서 스텔스 브라우저로 전환했습니다:
+Britannica가 단순 요청을 거부하자, 스크립트가 같은 호출 안에서 브라우저로 페이지를 열었습니다:
 
 ```bash
 node scripts/smart-extract.mjs "https://www.britannica.com/story/why-is-the-sky-blue"
@@ -42,16 +42,15 @@ node scripts/smart-extract.mjs "https://www.britannica.com/story/why-is-the-sky-
 ```jsonc
 // 실제 출력, 축약됨
 {
-  "mode": "full-auto",
-  "escalated": 1,
+  "mode": "camofox",
   "results": [{
     "ok": true,
-    "source": "cloak",
+    "source": "camofox-render-text",
     "chars": 3669,
     "content": "… Why is the sky blue? The science behind blue skies and beautiful sunsets. …",
     "steps": [
-      { "tool": "camofox-readability", "ok": false, "reason": "HTTP 403 with a short page …" },
-      { "tool": "cloak", "ok": true }
+      { "tool": "direct", "ok": false, "reason": "HTTP 403" },
+      { "tool": "camofox-readability", "ok": true }
     ]
   }]
 }
@@ -96,10 +95,11 @@ npx skills add Johell1NS/browser-search
 
 ## 에이전트가 얻는 것
 
-- **명령 하나로 어떤 페이지든 읽기.** Camofox가 먼저 시도합니다. 읽지 못한 URL은 CloakBrowser로 다시 시도하며, 에이전트가 판단할 필요가 없습니다.
+- **명령 하나로 어떤 페이지든 읽기.** 먼저 단순 요청을 보내고, 내용이 확실히 완전할 때만 그 결과를 사용합니다. 나머지 페이지는 Camofox로 열고, 읽지 못한 페이지는 CloakBrowser로 다시 시도하며, 에이전트가 판단할 필요가 없습니다.
 - **웹 페이지 그 이상.** PDF, RSS와 Atom 피드, 사이트맵, JSON과 CSV 파일도 읽습니다. [HTTP 명세](https://www.rfc-editor.org/rfc/rfc9110.pdf) 194쪽도 한 번의 호출로 가져옵니다. 이미지를 찾아 저장해 에이전트가 볼 수 있게 할 수도 있습니다.
 - **여러 검색 엔진을 한꺼번에.** SearXNG가 함께 조회하고, 여러 엔진에서 찾은 결과를 표시합니다. 일부 엔진이 실패하면 출력에 나타납니다.
 - **깔끔한 텍스트.** 메뉴, 광고, 쿠키 배너는 가능한 한 제거되어 에이전트가 여기에 쓰는 토큰이 줄어듭니다.
+- **필요한 줄만.** 에이전트는 페이지나 긴 PDF에서 단어를 찾아 그 단어가 들어 있는 줄만 받을 수 있습니다.
 - **눈에 보이는 실패.** 계속 차단된 페이지는 이유와 함께 `ok: false`로 돌아오므로, 에이전트가 본문으로 착각하지 않습니다.
 - **자동 복구.** 컴퓨터에서 Camofox나 SearXNG가 응답을 멈추면 스크립트가 다시 시작하고 작업을 이어 갑니다.
 - **출처에 기반한 답변.** 스킬은 에이전트에게 먼저 검색하고, 여러 출처를 비교하고, 출처를 밝히도록 지시합니다. 지어낸 답변이 줄어들지만, 이를 완전히 막을 수 있는 도구는 없습니다.
@@ -107,14 +107,16 @@ npx skills add Johell1NS/browser-search
 ## 작동 방식
 
 ```text
-질문 → SearXNG(검색) → Camofox(읽기)
-  → CloakBrowser(차단된 경우만) → 출처가 있는 답변
+질문 → SearXNG(검색) → 단순 요청(브라우저 없음)
+  → Camofox(브라우저가 필요한 경우) → CloakBrowser(차단된 경우만)
+  → 출처가 있는 답변
 ```
 
 | 도구 | 역할 | 실행 형태 |
 |---|---|---|
 | [SearXNG](https://github.com/searxng/searxng) | 여러 검색 엔진을 조회해 페이지를 찾음 | Docker, 포트 8080 |
-| [Camofox](https://github.com/jo-inc/camofox-browser) | 항상 켜져 있는 Firefox 기반 브라우저로 대부분의 페이지를 읽음 | Docker, 포트 9377 |
+| 단순 요청 | 텍스트 파일과 HTML만으로 내용이 완전한 페이지를 브라우저 없이 읽음 | Node.js, npm 패키지 [linkedom](https://github.com/WebReflection/linkedom) 사용 |
+| [Camofox](https://github.com/jo-inc/camofox-browser) | 브라우저가 필요한 페이지를 항상 켜져 있는 Firefox 기반 브라우저로 읽음 | Docker, 포트 9377 |
 | [CloakBrowser](https://github.com/CloakHQ/CloakBrowser) | 차단된 페이지를 스텔스 Chromium으로 다시 시도하며, 필요할 때만 시작됨 | npm 패키지 |
 
 왜 브라우저가 두 개일까요? Camofox는 계속 열려 있으면서 대부분의 사이트를 처리합니다. CloakBrowser는 매번 처음부터 시작하지만, Camofox를 막는 일부 보호 장치를 통과합니다.
@@ -145,7 +147,7 @@ npx skills add Johell1NS/browser-search
 ## 보안
 
 - **로컬에서만 사용하세요.** Docker 포트는 `127.0.0.1`에만 공개하고, 키는 환경 변수나 `.env` 파일에 보관하며 명령줄에는 절대 쓰지 마세요.
-- **내 네트워크는 비공개로 유지됩니다.** 두 브라우저 모두 내 컴퓨터와 로컬 네트워크의 주소를 거부하며, 웹사이트가 그쪽으로 리디렉션해도 마찬가지입니다. 열린 탭에서 클릭한 링크와 사용자 스크립트는 검사하지 않습니다. 내 로컬 페이지를 읽으려면 `BROWSER_SEARCH_ALLOW_LOCAL=1`을 설정하세요.
+- **내 네트워크는 비공개로 유지됩니다.** 단순 요청과 두 브라우저 모두 내 컴퓨터와 로컬 네트워크의 주소를 거부하며, 웹사이트가 그쪽으로 리디렉션해도 마찬가지입니다. 열린 탭에서 클릭한 링크와 사용자 스크립트는 검사하지 않습니다. 내 로컬 페이지를 읽으려면 `BROWSER_SEARCH_ALLOW_LOCAL=1`을 설정하세요.
 - **사용자 스크립트.** `cloak-script.mjs`는 스크립트가 쓸 수 있는 브라우저 기능을 제한하지만 Node.js 자체는 제한하지 않습니다. 신뢰하는 스크립트만 실행하세요.
 - **프롬프트 인젝션.** 웹 페이지에는 에이전트를 속이려고 쓴 텍스트가 있을 수 있습니다. 파일이나 계정까지 다룰 수 있는 에이전트는 주의해서 사용하세요.
 - **CloakBrowser의 Chromium은 독점 소프트웨어입니다.** 무료로 사용할 수 있고 다운로드할 때 체크섬을 확인하지만, 소스 코드는 공개되어 있지 않습니다.

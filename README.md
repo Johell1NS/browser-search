@@ -33,7 +33,7 @@
 
 <br>
 
-Britannica blocked the first browser, so the script switched to the stealth one in the same call:
+Britannica refused the plain request, so the script opened the page with a browser in the same call:
 
 ```bash
 node scripts/smart-extract.mjs "https://www.britannica.com/story/why-is-the-sky-blue"
@@ -42,16 +42,15 @@ node scripts/smart-extract.mjs "https://www.britannica.com/story/why-is-the-sky-
 ```jsonc
 // real output, shortened
 {
-  "mode": "full-auto",
-  "escalated": 1,
+  "mode": "camofox",
   "results": [{
     "ok": true,
-    "source": "cloak",
+    "source": "camofox-render-text",
     "chars": 3669,
     "content": "… Why is the sky blue? The science behind blue skies and beautiful sunsets. …",
     "steps": [
-      { "tool": "camofox-readability", "ok": false, "reason": "HTTP 403 with a short page …" },
-      { "tool": "cloak", "ok": true }
+      { "tool": "direct", "ok": false, "reason": "HTTP 403" },
+      { "tool": "camofox-readability", "ok": true }
     ]
   }]
 }
@@ -96,10 +95,11 @@ There is no ready-made `docker-compose.yml` on purpose: your agent reads the gui
 
 ## What your agent gets
 
-- **One command to read any page.** Camofox tries first. The URLs it cannot read are retried with CloakBrowser, with no decision left to the agent.
+- **One command to read any page.** A plain request comes first, and its answer is kept only when it is surely complete. The other pages are opened with Camofox, and those it cannot read are retried with CloakBrowser, with no decision left to the agent.
 - **More than web pages.** PDFs, RSS and Atom feeds, sitemaps, JSON and CSV files. The 194 pages of the [HTTP specification](https://www.rfc-editor.org/rfc/rfc9110.pdf) come back from a single call. It can also find images and save them, so that the agent can look at them.
 - **Many search engines at once.** SearXNG queries them together, and results found by several engines are marked. If some engines fail, the output says so.
 - **Clean text.** Menus, ads and cookie banners are left out where possible, so the agent spends fewer tokens on them.
+- **Only the lines it needs.** The agent can look for some words in a page or in a long PDF, and get just the lines that contain them.
 - **Failures you can see.** A page that stays blocked comes back as `ok: false` with the reason, so the agent does not mistake it for the content.
 - **Automatic repair.** If Camofox or SearXNG stops responding on your machine, the scripts restart it and carry on.
 - **Answers based on sources.** The skill tells the agent to search first, compare several sources and cite them. This reduces made-up answers, but no tool can rule them out.
@@ -107,14 +107,15 @@ There is no ready-made `docker-compose.yml` on purpose: your agent reads the gui
 ## How it works
 
 ```text
-question → SearXNG → Camofox → CloakBrowser → answer with sources
-           search    read      only if blocked
+question → SearXNG → plain request → Camofox   → CloakBrowser    → answer with sources
+           search    no browser      if needed   only if blocked
 ```
 
 | Tool | Job | Runs as |
 |---|---|---|
 | [SearXNG](https://github.com/searxng/searxng) | Finds pages by querying many search engines | Docker, port 8080 |
-| [Camofox](https://github.com/jo-inc/camofox-browser) | Reads most pages with a Firefox-based browser that is always on | Docker, port 9377 |
+| Plain request | Reads text files and pages whose HTML is already complete, without a browser | Node.js, with the npm package [linkedom](https://github.com/WebReflection/linkedom) |
+| [Camofox](https://github.com/jo-inc/camofox-browser) | Reads the pages that need a browser, with a Firefox-based one that is always on | Docker, port 9377 |
 | [CloakBrowser](https://github.com/CloakHQ/CloakBrowser) | Retries blocked pages with a stealth Chromium, started only when needed | npm package |
 
 Why two browsers? Camofox stays open and handles most sites. CloakBrowser starts from scratch each time, but gets through some protections that stop Camofox.
@@ -145,7 +146,7 @@ A hosted API is a better fit if you scrape at large scale or cannot run Docker.
 ## Security
 
 - **Keep it local.** Publish the Docker ports on `127.0.0.1` only, and keep the keys in environment variables or in an `.env` file, never on the command line.
-- **Your network stays private.** Both browsers refuse the addresses of your computer and of your local network, even when a website redirects to them. Links clicked in an open tab and custom scripts are not checked. To read your own local pages, set `BROWSER_SEARCH_ALLOW_LOCAL=1`.
+- **Your network stays private.** Plain requests and both browsers refuse the addresses of your computer and of your local network, even when a website redirects to them. Links clicked in an open tab and custom scripts are not checked. To read your own local pages, set `BROWSER_SEARCH_ALLOW_LOCAL=1`.
 - **Custom scripts.** `cloak-script.mjs` limits which browser functions a script can use, but not Node.js itself. Run only scripts you trust.
 - **Prompt injection.** A web page can contain text written to mislead an agent. Be careful with agents that can also act on your files or accounts.
 - **CloakBrowser's Chromium is proprietary.** It is free to use and its checksum is verified at download, but its source is not public.

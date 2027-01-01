@@ -2,7 +2,8 @@
 # =============================================================================
 #  Browser Search — Dependency Setup
 # =============================================================================
-#  Installs npm dependencies for CloakBrowser (cloakbrowser + playwright-core).
+#  Installs the npm dependencies: CloakBrowser (cloakbrowser + playwright-core) and linkedom,
+#  which reads the pages that need no browser.
 #
 #  USAGE:
 #    bash scripts/setup.sh
