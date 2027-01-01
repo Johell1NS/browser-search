@@ -32,7 +32,8 @@ const RULES = [
     rules: [
       { reason: 'DataDome challenge host', pattern: /captcha-delivery\.com/i, score: 10 },
       { reason: 'DataDome cookie or marker', pattern: /(?:^|[:=])datadome/i, score: 1 },
-      { reason: 'DataDome endpoint', pattern: /datadome\.co/i, score: 10 },
+      // js.datadome.co/tags.js is the script that the site loads on its normal pages too: it is not a challenge.
+      { reason: 'DataDome endpoint', pattern: /datadome\.co(?!\/tags\.js)/i, score: 10 },
     ],
   },
   {

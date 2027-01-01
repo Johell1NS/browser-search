@@ -141,10 +141,8 @@ engines:
   - {name: pkg.go.dev, disabled: false}
   - {name: pub.dev, disabled: false}
   - {name: quark, disabled: false}
-  - {name: qwant, disabled: false}
   - {name: rubygems, disabled: false}
   - {name: seznam, disabled: false}
-  - {name: sogou, disabled: false}
   - {name: sourcehut, disabled: false}
   - {name: tmdb, disabled: false}
   - {name: uxwing, disabled: false}
@@ -156,8 +154,6 @@ engines:
   - {name: wikispecies, disabled: false}
   - {name: wikiversity, disabled: false}
   - {name: wikivoyage, disabled: false}
-  - {name: wolframalpha, disabled: false}
-  - {name: yacy, disabled: false}
   - {name: yahoo, disabled: false}
   - {name: yandex, disabled: false}
 ```

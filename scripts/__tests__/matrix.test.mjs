@@ -1,7 +1,7 @@
 // Matrix test: every kind of page (pages.mjs) read by smart-extract.mjs in every mode, with both browsers.
 // It needs Camofox running and the CloakBrowser binary; the pages are served by this computer, no website is used.
 // Run: node scripts/__tests__/matrix.test.mjs [--only page1,page2] [--skip page3]
-//      [--mode camofox|camofoxExpr|cloak|cloakExpr|auto] [--verbose]
+//      [--mode camofox|camofoxExpr|cloak|cloakExpr|auto|agent|find] [--verbose]
 // BROWSER_SEARCH_TEST_HOST: address of this computer as seen by Camofox, when it is not found automatically.
 
 import { execFileSync, spawn } from 'node:child_process';
@@ -64,11 +64,13 @@ const env = {
 // ── The modes ──
 const DEFAULT_EXPR = 'document.body.innerText';
 const MODES = {
-  camofox: { host: camofoxHost, args: ['--no-escalate'] },
+  camofox: { host: camofoxHost, args: ['--no-direct', '--no-escalate'] },
   camofoxExpr: { host: camofoxHost, args: ['--no-escalate'], expr: true },
   cloak: { host: '127.0.0.1', args: ['--fallback'] },
   cloakExpr: { host: '127.0.0.1', args: ['--fallback'], expr: true },
-  auto: { host: camofoxHost, args: [], chosen: true },
+  auto: { host: camofoxHost, args: ['--no-direct'], chosen: true },
+  agent: { host: camofoxHost, args: [], chosen: true },
+  find: { host: camofoxHost, args: ['--find', 'ALPHA', '--find', 'CHARLIE', '--around', '0'], chosen: true },
 };
 
 function pagesOf(mode) {
@@ -100,6 +102,7 @@ function run(mode, pages) {
 function judge(c, r, out) {
   if (!r) return out.error || 'no result';
   const want = c.want || 'text';
+  if (c.once && r.steps.length > 1) return `read ${r.steps.length} times, once is enough`;
   const slow = c.maxMs && r.steps.reduce((n, s) => n + (s.elapsedMs || 0), 0) > c.maxMs ? `slower than ${c.maxMs} ms` : null;
   if (want === 'fail') {
     if (r.ok) return `should fail, but it is ok: ${JSON.stringify((r.content || '').slice(0, 80))}`;
@@ -130,7 +133,7 @@ const groups = (modes) => modes.filter(wanted).flatMap((mode) => {
   return Array.from({ length: Math.ceil(pages.length / PER_RUN) }, (_, i) => [mode, pages.slice(i * PER_RUN, (i + 1) * PER_RUN)]);
 });
 // Camofox never gets more than two pages at once: two lanes take its groups in turn. CloakBrowser loads two by itself.
-const camofox = groups(['camofox', 'camofoxExpr', 'auto']);
+const camofox = groups(['camofox', 'camofoxExpr', 'auto', 'agent', 'find']);
 const lanes = [['camofox 1', camofox], ['camofox 2', camofox], ['cloak', groups(['cloak', 'cloakExpr'])]].map(async ([lane, todo]) => {
   const all = [];
   while (todo.length) {

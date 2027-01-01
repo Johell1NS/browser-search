@@ -33,7 +33,7 @@
 
 <br>
 
-Britannica 拦截了第一个浏览器，于是脚本在同一次调用中切换到了隐身浏览器：
+Britannica 拒绝了简单请求，于是脚本在同一次调用中用浏览器打开了页面：
 
 ```bash
 node scripts/smart-extract.mjs "https://www.britannica.com/story/why-is-the-sky-blue"
@@ -42,16 +42,15 @@ node scripts/smart-extract.mjs "https://www.britannica.com/story/why-is-the-sky-
 ```jsonc
 // 真实输出，已缩短
 {
-  "mode": "full-auto",
-  "escalated": 1,
+  "mode": "camofox",
   "results": [{
     "ok": true,
-    "source": "cloak",
+    "source": "camofox-render-text",
     "chars": 3669,
     "content": "… Why is the sky blue? The science behind blue skies and beautiful sunsets. …",
     "steps": [
-      { "tool": "camofox-readability", "ok": false, "reason": "HTTP 403 with a short page …" },
-      { "tool": "cloak", "ok": true }
+      { "tool": "direct", "ok": false, "reason": "HTTP 403" },
+      { "tool": "camofox-readability", "ok": true }
     ]
   }]
 }
@@ -96,10 +95,11 @@ npx skills add Johell1NS/browser-search
 
 ## 你的代理能得到什么
 
-- **一条命令读取任何页面。** 先由 Camofox 尝试。它读不了的网址会用 CloakBrowser 重试，代理无需做任何决定。
+- **一条命令读取任何页面。** 先发送一个简单请求，只有在确定内容完整时才采用它的结果。其他页面由 Camofox 打开，它读不了的再用 CloakBrowser 重试，代理无需做任何决定。
 - **不只是网页。** 支持 PDF、RSS 和 Atom 订阅源、站点地图、JSON 和 CSV 文件。[HTTP 规范](https://www.rfc-editor.org/rfc/rfc9110.pdf)的 194 页内容只需一次调用即可取回。还可以查找图片并保存，供代理查看。
 - **同时使用多个搜索引擎。** SearXNG 会一起查询它们，并标出被多个引擎找到的结果。如果有引擎失败，输出中会说明。
 - **干净的文本。** 尽可能去除菜单、广告和 Cookie 横幅，让代理少在这些内容上花费 token。
+- **只取需要的行。** 代理可以在页面或很长的 PDF 中查找某些词，只拿到包含这些词的行。
 - **失败清晰可见。** 始终被拦截的页面会返回 `ok: false` 和原因，代理不会把它误当作正文。
 - **自动修复。** 如果你电脑上的 Camofox 或 SearXNG 停止响应，脚本会重启它们并继续工作。
 - **基于来源的回答。** 技能要求代理先搜索、比较多个来源并注明出处。这能减少编造的回答，但没有任何工具能完全杜绝。
@@ -107,14 +107,16 @@ npx skills add Johell1NS/browser-search
 ## 工作原理
 
 ```text
-问题 → SearXNG（搜索）→ Camofox（阅读）
-  → CloakBrowser（仅在被拦截时）→ 附来源的回答
+问题 → SearXNG（搜索）→ 简单请求（不用浏览器）
+  → Camofox（需要浏览器时）→ CloakBrowser（仅在被拦截时）
+  → 附来源的回答
 ```
 
 | 工具 | 作用 | 运行方式 |
 |---|---|---|
 | [SearXNG](https://github.com/searxng/searxng) | 通过查询多个搜索引擎来查找页面 | Docker，端口 8080 |
-| [Camofox](https://github.com/jo-inc/camofox-browser) | 用一个始终运行的、基于 Firefox 的浏览器读取大多数页面 | Docker，端口 9377 |
+| 简单请求 | 不用浏览器，读取文本文件和 HTML 本身已完整的页面 | Node.js，使用 npm 包 [linkedom](https://github.com/WebReflection/linkedom) |
+| [Camofox](https://github.com/jo-inc/camofox-browser) | 用一个始终运行的、基于 Firefox 的浏览器读取需要浏览器的页面 | Docker，端口 9377 |
 | [CloakBrowser](https://github.com/CloakHQ/CloakBrowser) | 用隐身 Chromium 重试被拦截的页面，仅在需要时启动 | npm 包 |
 
 为什么要用两个浏览器？Camofox 一直开着，能处理大多数网站。CloakBrowser 每次都从头启动，但能通过一些会挡住 Camofox 的防护。
@@ -145,7 +147,7 @@ npx skills add Johell1NS/browser-search
 ## 安全
 
 - **只在本地使用。** Docker 端口只发布到 `127.0.0.1`，密钥保存在环境变量或 `.env` 文件中，切勿写在命令行里。
-- **你的网络保持私密。** 两个浏览器都会拒绝访问你的电脑和本地网络的地址，即使是网站重定向过去的也一样。在已打开的标签页中点击的链接和自定义脚本不受检查。如需读取你自己的本地页面，请设置 `BROWSER_SEARCH_ALLOW_LOCAL=1`。
+- **你的网络保持私密。** 简单请求和两个浏览器都会拒绝访问你的电脑和本地网络的地址，即使是网站重定向过去的也一样。在已打开的标签页中点击的链接和自定义脚本不受检查。如需读取你自己的本地页面，请设置 `BROWSER_SEARCH_ALLOW_LOCAL=1`。
 - **自定义脚本。** `cloak-script.mjs` 会限制脚本可以使用的浏览器功能，但不限制 Node.js 本身。只运行你信任的脚本。
 - **提示词注入。** 网页可能包含专门用来误导代理的文字。对于还能操作你的文件或账户的代理，请格外小心。
 - **CloakBrowser 的 Chromium 是专有软件。** 它可以免费使用，下载时会验证校验和，但源代码不公开。

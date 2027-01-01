@@ -33,7 +33,7 @@
 
 <br>
 
-Britannica a bloqué le premier navigateur, le script est donc passé au navigateur furtif dans le même appel :
+Britannica a refusé la requête simple, le script a donc ouvert la page avec un navigateur dans le même appel :
 
 ```bash
 node scripts/smart-extract.mjs "https://www.britannica.com/story/why-is-the-sky-blue"
@@ -42,16 +42,15 @@ node scripts/smart-extract.mjs "https://www.britannica.com/story/why-is-the-sky-
 ```jsonc
 // sortie réelle, abrégée
 {
-  "mode": "full-auto",
-  "escalated": 1,
+  "mode": "camofox",
   "results": [{
     "ok": true,
-    "source": "cloak",
+    "source": "camofox-render-text",
     "chars": 3669,
     "content": "… Why is the sky blue? The science behind blue skies and beautiful sunsets. …",
     "steps": [
-      { "tool": "camofox-readability", "ok": false, "reason": "HTTP 403 with a short page …" },
-      { "tool": "cloak", "ok": true }
+      { "tool": "direct", "ok": false, "reason": "HTTP 403" },
+      { "tool": "camofox-readability", "ok": true }
     ]
   }]
 }
@@ -96,10 +95,11 @@ Il n'y a volontairement pas de `docker-compose.yml` prêt à l'emploi : votre ag
 
 ## Ce que votre agent obtient
 
-- **Une seule commande pour lire n'importe quelle page.** Camofox essaie en premier. Les URL qu'il ne peut pas lire sont réessayées avec CloakBrowser, sans laisser de décision à l'agent.
+- **Une seule commande pour lire n'importe quelle page.** Une requête simple passe en premier, et sa réponse n'est gardée que si elle est complète à coup sûr. Les autres pages sont ouvertes avec Camofox, et celles qu'il ne peut pas lire sont réessayées avec CloakBrowser, sans laisser de décision à l'agent.
 - **Plus que des pages web.** PDF, flux RSS et Atom, sitemaps, fichiers JSON et CSV. Les 194 pages de la [spécification HTTP](https://www.rfc-editor.org/rfc/rfc9110.pdf) arrivent en un seul appel. Elle peut aussi trouver des images et les enregistrer pour que l'agent les regarde.
 - **Plusieurs moteurs de recherche à la fois.** SearXNG les interroge ensemble et signale les résultats trouvés par plusieurs moteurs. Si certains moteurs échouent, la sortie l'indique.
 - **Un texte propre.** Les menus, les publicités et les bandeaux de cookies sont retirés quand c'est possible, l'agent y dépense donc moins de tokens.
+- **Seulement les lignes utiles.** L'agent peut chercher quelques mots dans une page ou dans un long PDF et ne recevoir que les lignes qui les contiennent.
 - **Des échecs visibles.** Une page qui reste bloquée revient avec `ok: false` et la raison, l'agent ne la confond donc pas avec le contenu.
 - **Réparation automatique.** Si Camofox ou SearXNG ne répondent plus sur votre machine, les scripts les redémarrent et continuent.
 - **Des réponses fondées sur des sources.** La skill demande à l'agent de chercher d'abord, de comparer plusieurs sources et de les citer. Cela réduit les réponses inventées, mais aucun outil ne peut les exclure.
@@ -107,14 +107,16 @@ Il n'y a volontairement pas de `docker-compose.yml` prêt à l'emploi : votre ag
 ## Comment ça marche
 
 ```text
-question → SearXNG (cherche) → Camofox (lit)
-  → CloakBrowser (seulement si bloqué) → réponse avec sources
+question → SearXNG (cherche) → requête simple (sans navigateur)
+  → Camofox (s'il faut un navigateur) → CloakBrowser (seulement si bloqué)
+  → réponse avec sources
 ```
 
 | Outil | Rôle | Fonctionne via |
 |---|---|---|
 | [SearXNG](https://github.com/searxng/searxng) | Trouve des pages en interrogeant de nombreux moteurs de recherche | Docker, port 8080 |
-| [Camofox](https://github.com/jo-inc/camofox-browser) | Lit la plupart des pages avec un navigateur basé sur Firefox, toujours actif | Docker, port 9377 |
+| Requête simple | Lit les fichiers texte et les pages dont le HTML est déjà complet, sans navigateur | Node.js, avec le paquet npm [linkedom](https://github.com/WebReflection/linkedom) |
+| [Camofox](https://github.com/jo-inc/camofox-browser) | Lit les pages qui ont besoin d'un navigateur, avec un navigateur basé sur Firefox, toujours actif | Docker, port 9377 |
 | [CloakBrowser](https://github.com/CloakHQ/CloakBrowser) | Réessaie les pages bloquées avec un Chromium furtif, lancé seulement en cas de besoin | Paquet npm |
 
 Pourquoi deux navigateurs ? Camofox reste ouvert et gère la plupart des sites. CloakBrowser repart de zéro à chaque fois, mais franchit certaines protections qui arrêtent Camofox.
@@ -145,7 +147,7 @@ Une API externe convient mieux si vous faites du scraping à grande échelle ou 
 ## Sécurité
 
 - **Gardez-la en local.** Publiez les ports Docker uniquement sur `127.0.0.1` et conservez les clés dans des variables d'environnement ou dans un fichier `.env`, jamais sur la ligne de commande.
-- **Votre réseau reste privé.** Les deux navigateurs refusent les adresses de votre ordinateur et de votre réseau local, même quand un site web y redirige. Les liens cliqués dans un onglet ouvert et les scripts personnalisés ne sont pas vérifiés. Pour lire vos propres pages locales, définissez `BROWSER_SEARCH_ALLOW_LOCAL=1`.
+- **Votre réseau reste privé.** Les requêtes simples et les deux navigateurs refusent les adresses de votre ordinateur et de votre réseau local, même quand un site web y redirige. Les liens cliqués dans un onglet ouvert et les scripts personnalisés ne sont pas vérifiés. Pour lire vos propres pages locales, définissez `BROWSER_SEARCH_ALLOW_LOCAL=1`.
 - **Scripts personnalisés.** `cloak-script.mjs` limite les fonctions du navigateur qu'un script peut utiliser, mais pas Node.js. N'exécutez que des scripts auxquels vous faites confiance.
 - **Injection de prompt.** Une page web peut contenir un texte écrit pour tromper un agent. Soyez prudent avec les agents qui peuvent aussi agir sur vos fichiers ou vos comptes.
 - **Le Chromium de CloakBrowser est propriétaire.** Il est gratuit et sa somme de contrôle est vérifiée au téléchargement, mais son code source n'est pas public.

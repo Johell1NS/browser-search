@@ -68,7 +68,7 @@ async function run(args, { shown, status = 500, env: extra = {} } = {}) {
   return { out, result: out.results?.[0], opened };
 }
 
-const read = (...flags) => [SMART, SITE, '--no-escalate', ...flags];
+const read = (...flags) => [SMART, SITE, '--no-direct', '--no-escalate', ...flags];
 const EXPR = ['--expr', 'document.title'];
 
 const TESTS = {

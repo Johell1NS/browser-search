@@ -7,6 +7,7 @@
 #    - Docker daemon (only when SearXNG or Camofox run on this machine)
 #    - SearXNG JSON API (SEARXNG_URL, base URL or .../search)
 #    - Camofox API (CAMOFOX_URL), including authentication (CAMOFOX_ACCESS_KEY, CAMOFOX_API_KEY)
+#    - linkedom npm module (pages read without a browser)
 #    - CloakBrowser npm module
 #
 #  Exits with code 1 when a required component is not working.
@@ -79,6 +80,12 @@ json_get() {
 cloak_pkg_ok() {
     (cd "$SCRIPT_DIR" && node -e "
       import('cloakbrowser').then(() => process.exit(0)).catch(() => process.exit(1));
+    " 2>/dev/null)
+}
+
+linkedom_ok() {
+    (cd "$SCRIPT_DIR" && node -e "
+      import('linkedom').then(() => process.exit(0)).catch(() => process.exit(1));
     " 2>/dev/null)
 }
 
@@ -220,6 +227,15 @@ else
     fail "Camofox not reachable at ${CAMOFOX_URL}"
     info "Image: ghcr.io/jo-inc/camofox-browser (recommended tag and flags: docker/setup.md)"
     info "Running elsewhere? Set CAMOFOX_URL"
+fi
+sep
+
+echo "─── Pages without a browser ───"
+if linkedom_ok; then
+    ok "linkedom npm package installed"
+else
+    warn "linkedom not installed: every page is opened in a browser, which is slower"
+    info "Run: npm install (from repo root)"
 fi
 sep
 

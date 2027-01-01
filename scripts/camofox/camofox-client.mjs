@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { markSeen, serviceKey } from "../lib/coordination.mjs";
 import { blockedRedirect, blockedUrl } from "../cloak/lib/url-validation.mjs";
-import { ADD_LEAD_FN, ADD_PANELS_FN, ARTICLE_TEXT_FN, CLEAN_CLONE_EXPR, EMBEDDED_TEXT_EXPR, FULLER_TEXT_FN, MAIN_MIN_CHARS, MAIN_TEXT_EXPR, PAGE_KIND_EXPR, PAGE_TEXT_EXPR, RESTORE_TABLES_FN } from "./page-clone.mjs";
+import { ADD_LEAD_FN, ADD_PANELS_FN, ARTICLE_TEXT_FN, CLEAN_CLONE_EXPR, EMBEDDED_TEXT_EXPR, FRAMES_EXPR, FULLER_TEXT_FN, MAIN_MIN_CHARS, MAIN_TEXT_EXPR, PAGE_KIND_EXPR, PAGE_TEXT_EXPR, RESTORE_TABLES_FN } from "./page-clone.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -262,6 +262,21 @@ async function waitForSettle(tabId, maxMs = 2000) {
   }
 }
 
+// Waits until the page (its elements and its text) has not changed for quietMs, at most maxMs: the time for what a
+// page that already shows some text draws later.
+async function waitForQuiet(tabId, quietMs, maxMs) {
+  const size = async () => (await evaluate(tabId, "document.querySelectorAll('*').length + ':' + (document.body?.textContent || '').length").catch(() => null))?.result;
+  const deadline = Date.now() + maxMs;
+  let since = Date.now();
+  let prev = await size();
+  while (Date.now() < deadline && Date.now() - since < quietMs) {
+    await new Promise((r) => setTimeout(r, 200));
+    const cur = await size();
+    if (cur !== prev) since = Date.now();
+    prev = cur;
+  }
+}
+
 let _readabilityJs = null;
 
 function getReadabilityJs() {
@@ -306,6 +321,11 @@ async function pageKind(tabId) {
 // Text of the web components and of the frames of the same site.
 async function embeddedText(tabId) {
   return (await evaluate(tabId, EMBEDDED_TEXT_EXPR).catch(() => null))?.result || "";
+}
+
+// Addresses of the frames that can hold a part of the page.
+async function contentFrames(tabId) {
+  return (await evaluate(tabId, FRAMES_EXPR).catch(() => null))?.result || [];
 }
 
 // Waits up to maxMs for the content of a page that for now shows only its menus or nearly nothing, when scripts can
@@ -362,7 +382,9 @@ export {
   pageText,
   pageKind,
   embeddedText,
+  contentFrames,
   waitForMain,
   getReadabilityJs,
   waitForSettle,
+  waitForQuiet,
 };
