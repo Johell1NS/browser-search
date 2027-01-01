@@ -23,6 +23,7 @@ const listen = (port, host) => new Promise((resolve, reject) => {
     const name = decodeURIComponent(new URL(req.url, 'http://x').pathname.slice(1));
     const c = PAGES[name] || PARTS[name];
     if (!c) { res.writeHead(404); return res.end(); }
+    if (c.reset) return req.socket.resetAndDestroy();
     const other = `http://${req.headers.host.split(':')[0]}:${otherPort}`;
     res.writeHead(c.status || 200, { 'content-type': contentType(c), ...c.headers });
     res.end(typeof c.body === 'string' ? c.body.replaceAll('{OTHER}', other) : c.body);

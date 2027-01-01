@@ -6,8 +6,11 @@ import { tmpdir, homedir } from "node:os";
 import { execSync } from "node:child_process";
 import * as client from "./camofox-client.mjs";
 import { MAIN_WAIT_MS, ONLY_MENU_CHARS, withExprError, XML_PAGE_FN } from "./page-clone.mjs";
+import { netError } from "./net-error.mjs";
+import { selectOption } from "./select-option.mjs";
 import { INCOMPLETE, PAGE_STATUS_EXPR, passInterstitial } from "../lib/interstitial.mjs";
 import { acquireLock, eventSince, lastSeen, lockedByOthers, markEvent } from "../lib/coordination.mjs";
+import { blockedRedirect } from "../cloak/lib/url-validation.mjs";
 
 const subcommand = process.argv[2];
 // Container restarted when the browser cannot recover by itself.
@@ -113,7 +116,7 @@ Subcomandi:
   tab click <tabId> <ref>              Click su tab esistente
   tab type <tabId> <ref> <text> [--submit] [--clear]
                                        Digita su tab esistente (--submit: Invio finale, --clear: svuota prima)
-  tab select <tabId> <ref> "<opzione>" Seleziona un'opzione di un menu nativo
+  tab select <tabId> <ref> "<opzione>" Sceglie un'opzione di un menu, nativo o costruito dalla pagina (lo apre da solo)
   tab press <tabId> <key>              Premi un tasto (Enter, Escape, Tab...)
   tab scroll <tabId> [dir] [px]        Scroll su tab esistente
   tab navigate <tabId> <url>           Naviga su tab esistente
@@ -438,16 +441,22 @@ async function restartContainer(why) {
 // Dopo un destroy_session il server puo' restare bloccato: ogni POST /tabs finisce in
 // "tab create timed out" (500) mentre /health continua a dire ok. Serve fermare il browser.
 // Il server nasconde il motivo nel corpo del 500 ("Internal server error"): si riconosce dal solo 500 su POST /tabs.
-// Lo stesso 500 arriva pero' anche per un URL morto o lento: per questo serve isBrowserStuck().
+// Lo stesso 500 (a volte 409) arriva pero' anche per un URL morto o lento: per questo serve isBrowserStuck().
 function isStuckTabError(err) {
-  return err?.status === 500 && /^POST \/tabs /.test(err.message || "");
+  return [409, 500].includes(err?.status) && /^POST \/tabs /.test(err.message || "");
+}
+
+// Il browser funziona e il motivo non si e' trovato: si dice almeno che e' la pagina a non essersi aperta.
+function notOpened(err) {
+  if (!isStuckTabError(err)) return err;
+  return Object.assign(new Error(`Camofox could not open the page, and its browser gave no reason (${err.message})`), { status: err.status });
 }
 
 // Un download fa fallire la tab subito; dopo un errore lento (sito che non risponde) non vale la pena riprovare l'URL.
 const failedFast = (startedAt) => Date.now() - startedAt < 10000;
 
 // Sonda: se una tab su una pagina banale si apre, il browser e' sano e il problema e' l'URL.
-// Con urlToCheck, nella stessa tab si controlla anche se quell'URL e' un file da scaricare.
+// Con urlToCheck, nella stessa tab si cerca anche perche' quell'URL non si apre: il motivo diventa l'errore.
 async function isBrowserStuck(urlToCheck = null, triesLeft = 2) {
   let tab;
   try {
@@ -456,15 +465,15 @@ async function isBrowserStuck(urlToCheck = null, triesLeft = 2) {
     return true;
   }
   if (!tab) return false;
-  let file = null;
+  let why = null;
   try {
-    if (urlToCheck) file = await downloadedFile(tab.tabId, urlToCheck);
+    if (urlToCheck) why = await whyNotOpened(tab.tabId, urlToCheck);
   } finally {
     try { await closeTrackedTab(tab.tabId); } catch {}
   }
   // La tab di prova e' stata chiusa con le altre dal server (vedi isTabGone): si controlla di nuovo con una nuova.
-  if (file === TAB_GONE) return triesLeft > 0 ? isBrowserStuck(urlToCheck, triesLeft - 1) : false;
-  if (file) throw new Error(`file download: the site sends this URL as a file that Firefox does not show (${file.filename}, ${file.bytes} bytes), so Camofox cannot read it`);
+  if (why === TAB_GONE) return triesLeft > 0 ? isBrowserStuck(urlToCheck, triesLeft - 1) : false;
+  if (why) throw new Error(why);
   return false;
 }
 
@@ -473,21 +482,35 @@ async function isBrowserStuck(urlToCheck = null, triesLeft = 2) {
 const TAB_GONE = Symbol("tab gone");
 const isTabGone = (err) => [404, 410, 503].includes(err?.status);
 
-// Firefox scarica i tipi di contenuto che non sa mostrare (es. application/vnd.api+json) e il server risponde
-// col solito 500 senza motivo. Navigando da una tab gia' aperta il download resta invece registrato nella tab.
-async function downloadedFile(tabId, url) {
+// Errore mostrato da Firefox nella tab al posto della pagina, o null. Se un redirect ha portato a un indirizzo
+// di questo computer o della rete locale, conta quello.
+async function shownError(tabId, url) {
+  const res = await client.evaluate(tabId, "document.documentURI").catch((err) => {
+    if (isTabGone(err)) throw err;
+    return null; // la tab sta ancora passando alla pagina d'errore
+  });
+  const error = netError(res?.result);
+  return error && ((await blockedRedirect(url, error.url)) || error.reason);
+}
+
+// Il server risponde col solito 500 senza motivo sia a un sito che non si apre sia a un file: Firefox scarica i tipi
+// di contenuto che non sa mostrare (es. application/vnd.api+json). Navigando da una tab gia' aperta il motivo resta
+// invece nella tab: la pagina d'errore di Firefox, o il download.
+async function whyNotOpened(tabId, url) {
   try {
     await client.request("POST", `/tabs/${tabId}/navigate`, { body: { userId: client.USER_ID, url }, timeoutMs: 8000 });
     return null;
   } catch (err) {
     if (isTabGone(err)) return TAB_GONE;
-    if (err.status !== 500) return null;
+    if (![409, 500].includes(err.status)) return null;
   }
-  // Il download compare nell'elenco solo a salvataggio finito.
+  // La pagina d'errore compare un attimo dopo la risposta, il download solo a salvataggio finito.
   for (let i = 0; i < 5; i++) {
     try {
+      const error = await shownError(tabId, url);
+      if (error) return error;
       const file = (await client.downloads(tabId))?.downloads?.[0];
-      if (file) return file;
+      if (file) return `file download: the site sends this URL as a file that Firefox does not show (${file.filename}, ${file.bytes} bytes), so Camofox cannot read it`;
     } catch (err) { return isTabGone(err) ? TAB_GONE : null; }
     await new Promise((r) => setTimeout(r, 400));
   }
@@ -610,11 +633,14 @@ async function withRecoverableTab(url, fn, { waitMs = 0, maxRetries = 1 } = {}) 
         await recoverStuckBrowser(startedAt);
         continue;
       }
-      throw err;
+      throw notOpened(err);
     }
   }
   try {
     if (waitMs > 0) await client.waitForSettle(tab.tabId, waitMs);
+    // Una risposta che il browser non riesce a leggere e' per il server una pagina aperta, con il suo stato HTTP.
+    const error = await shownError(tab.tabId, url);
+    if (error) throw new Error(error);
     await passInterstitialTab(tab);
     return await fn(tab.tabId, tab);
   } finally {
@@ -1045,7 +1071,7 @@ async function cmdTab(sub, args) {
             await recoverStuckBrowser(startedAt);
             continue;
           }
-          throw err;
+          throw notOpened(err);
         }
       }
       if (waitMs > 0) {
@@ -1088,7 +1114,12 @@ async function cmdTab(sub, args) {
     case "select": {
       if (args.length < 3) usage();
       const [tabId, ref, ...optParts] = args;
-      const res = await client.select(tabId, ref, optParts.join(" "));
+      let res;
+      try {
+        res = await selectOption(client, tabId, ref, optParts.join(" "));
+      } catch (err) {
+        fail(err.message);
+      }
       ok(res);
       return;
     }
@@ -1107,7 +1138,19 @@ async function cmdTab(sub, args) {
     }
     case "navigate": {
       if (args.length < 2) usage();
-      const res = await client.navigate(args[0], args[1]);
+      let res;
+      try {
+        res = await client.navigate(args[0], args[1]);
+      } catch (err) {
+        if (![409, 500].includes(err.status)) throw err;
+        let error = null;
+        for (let i = 0; i < 4 && !error; i++) { // la pagina d'errore compare un attimo dopo la risposta
+          await new Promise((r) => setTimeout(r, 250));
+          error = await shownError(args[0], args[1]).catch(() => null);
+        }
+        if (!error) throw err;
+        fail(error);
+      }
       ok(res);
       return;
     }
