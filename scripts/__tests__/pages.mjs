@@ -25,6 +25,37 @@ const menu = (n) => `<nav><ul>${Array.from({ length: n }, (_, i) => `<li><a href
 const cities = (attrs, rows = 3, name = 'Rome') => `<table ${attrs}><thead><tr><th>City</th><th>Country</th><th>Rank</th><th>Area</th></tr></thead><tbody><tr><td>${name}</td><td rowspan="2">Italy</td><td><span style="display:none">SORTKEY</span>1</td><td>1285</td></tr><tr><td>Milan</td><td></td><td>182</td></tr><tr><td><a href="/paris">Paris</a></td><td>France</td><td>2</td><td>105</td></tr>${Array.from({ length: rows - 3 }, (_, i) => `<tr><td>Town ${i + 3}</td><td>Nowhere</td><td>${i + 3}</td><td>${(i + 3) * 10}</td></tr>`).join('')}</tbody></table>`;
 const CITIES = ['City\tCountry\tRank\tArea', 'Rome\tItaly\t1\t1285', 'Milan\t\t\t182', 'Paris\tFrance\t2\t105'];
 const late = (html, ms, id = 'root') => `<script>setTimeout(() => { document.getElementById('${id}').innerHTML = ${JSON.stringify(html)}; }, ${ms})</script>`;
+// A table that draws only the rows in view, and the others while it is scrolled. kind: how its rows are made.
+//   brothers   <div> without roles under a <table> with the names of the columns, and a hidden row that measures them (Gradio)
+//   roles      role="row" and "gridcell", with the names outside the box that scrolls (the data grids)
+//   spacers    a real <table>, with an empty row in place of the ones above and below
+const drawn = (kind, rows = 60) => {
+  const names = ['City', 'Rank', 'Area'];
+  const box = (inner) => `<div id="box" style="height:300px;overflow-y:auto;position:relative">${inner}</div>`;
+  const html = {
+    brothers: box(`<table style="position:sticky;top:0"><thead><tr>${names.map((n) => `<th>${n}</th>`).join('')}</tr></thead><tbody aria-hidden="true"><tr style="visibility:collapse"><td>LONGESTNAME</td><td>FAKERANK</td><td>FAKEAREA</td></tr></tbody></table><div id="rows" style="position:relative;height:${rows * 30}px"></div>`),
+    roles: `<div role="grid" aria-rowcount="${rows + 1}"><div role="row" style="display:flex">${names.map((n) => `<div role="columnheader" style="width:150px">${n}</div>`).join('')}</div>${box(`<div id="rows" style="position:relative;height:${rows * 30}px"></div>`)}</div>`,
+    spacers: box(`<table><thead><tr>${names.map((n) => `<th>${n}</th>`).join('')}</tr></thead><tbody id="rows"></tbody></table>`),
+  }[kind];
+  return `${html}<script>(() => {
+    const box = document.getElementById('box'), rows = document.getElementById('rows'), n = ${rows}, kind = '${kind}';
+    const word = (i) => ({ 0: 'ALPHA', [n / 2]: 'BRAVO', [n - 1]: 'CHARLIE' })[i] || 'town ' + i;
+    const draw = () => {
+      const from = Math.max(0, Math.floor(box.scrollTop / 30) - 3), to = Math.min(n, from + 17);
+      let html = '';
+      for (let i = from; i < to; i++) {
+        const cells = [word(i), i + 1, i * 7];
+        html += kind === 'spacers' ? '<tr style="height:30px">' + cells.map((c) => '<td style="padding:0">' + c + '</td>').join('') + '</tr>'
+          : '<div ' + (kind === 'roles' ? 'role="row" aria-rowindex="' + (i + 2) + '" ' : '') + 'style="position:absolute;display:flex;height:30px;top:' + i * 30 + 'px">' + cells.map((c) => '<div ' + (kind === 'roles' ? 'role="gridcell" ' : '') + 'style="width:150px">' + c + '</div>').join('') + '</div>';
+      }
+      const space = (k) => '<tr><td colspan="3" style="padding:0;height:' + k * 30 + 'px"></td></tr>';
+      rows.innerHTML = kind === 'spacers' ? space(from) + html + space(n - to) : html;
+    };
+    box.addEventListener('scroll', () => requestAnimationFrame(draw));
+    draw();
+  })()</script>`;
+};
+const DRAWN = { has: ['City\tRank\tArea\nALPHA\t1\t0\ntown 1\t2\t7', 'town 29\t30\t203\nBRAVO\t31\t210\ntown 31\t32\t217', 'town 58\t59\t406\nCHARLIE\t60\t413'], hasNot: ['LONGESTNAME', 'FAKERANK'], expr: false };
 const DOWNLOAD = { want: 'fail', reason: /^file download: / };
 
 // A PDF with one line of text per page.
@@ -69,6 +100,21 @@ export const PAGES = {
   table_named_header: { direct: true, body: page(`${menu(12)}<main><article><h1>Title</h1>${p('ALPHA', 5)}${cities('class="sortable sticky-header-multi"')}${p('BRAVO', 5)}${p('CHARLIE', 5)}</article></main>`), has: [...ABC, ...CITIES], expr: false },
   table_box: { direct: true, agent: {}, body: page(`${menu(12)}<main><div class="text"><h1>Title</h1>${ABC.map((w) => p(w, 5)).join('')}</div><div class="table-wrapper no-footer"><div><h2>Largest cities</h2><div>${cities('class="datatable no-footer"')}</div></div></div></main>`), has: [...ABC, `Largest cities\n\n${CITIES[0]}`, ...CITIES], expr: false },
   table_collapsed: { direct: true, body: page(`<main><article><h1>Title</h1>${p('ALPHA', 5)}${cities('class="sticky-header closed"')}${p('BRAVO', 5)}${p('CHARLIE', 5)}</article></main>`, '<style>.closed tbody { display: none }</style>'), has: [...ABC, ...CITIES], expr: false },
+  // Tables that draw only the rows in view: all their rows, in order, once, and never the hidden row that only measures.
+  table_drawn_brothers: { agent: {}, find: { has: ['ALPHA\t1\t0', 'CHARLIE\t60\t413'], hasNot: ['LONGESTNAME', 'town 5'] }, body: page(`${menu(12)}<main><h1>Towns</h1>${p('DELTA', 5)}<button>${drawn('brothers')}</button></main>`), ...DRAWN },
+  table_drawn_roles: { agent: {}, body: page(`<main><article><h1>Towns</h1>${p('DELTA', 5)}${drawn('roles')}${p('ECHO', 5)}</article></main>`), ...DRAWN, has: [...DRAWN.has, 'DELTA', 'ECHO'] },
+  table_drawn_spacers: { body: page(`<main><article><h1>Towns</h1>${p('DELTA', 5)}${drawn('spacers')}${p('ECHO', 5)}</article></main>`), ...DRAWN, has: [...DRAWN.has, 'DELTA', 'ECHO'] },
+  table_drawn_alone: { body: page(drawn('roles')), ...DRAWN },
+  // The page stops for longer than the time given to the tables, just while they are read. Only with CloakBrowser: in Firefox
+  // the tabs of a site are one process, and the other pages of this test would stop too.
+  table_drawn_busy: { camofox: null, body: page(`<main><h1>Towns</h1>${p('DELTA', 5)}${drawn('brothers')}</main><script>(() => { const wait = (ms) => { const end = Date.now() + ms; while (Date.now() < end); }; document.getElementById('box').addEventListener('scroll', () => { if (!window.stopped) { window.stopped = true; wait(6000); } }); })()</script>`), ...DRAWN },
+  // The second table is added when the first one has already been collected, as by a page that is still drawing itself.
+  table_drawn_late: { body: page(`<main><h1>Towns</h1>${p('DELTA', 5)}<div id="first">${drawn('spacers', 40)}</div><div id="late"></div></main><template id="second">${drawn('brothers')}</template><script>new MutationObserver((list, seen) => { if (document.getElementById('box')) return; seen.disconnect(); const late = document.getElementById('late'); late.append(document.getElementById('second').content.cloneNode(true)); }).observe(document.getElementById('first'), { childList: true, subtree: true })</script>`), ...DRAWN },
+  table_drawn_long: { want: 'warn', body: page(`<main><h1>Towns</h1>${p('DELTA', 5)}${drawn('roles', 20000)}</main>`), has: ['ALPHA\t1\t0\ntown 1\t2\t7', 'town 300\t301\t2100'], expr: false },
+  table_measure: { agent: {}, body: page(`<main><article>${article()}<table class="sticky-header"><thead><tr><th>City</th><th>Rank</th></tr></thead><tbody aria-hidden="true"><tr style="visibility:collapse"><td>LONGESTNAME</td><td>FAKERANK</td></tr></tbody><tbody><tr><td>Rome</td><td>1</td></tr><tr><td>Milan</td><td>2</td></tr><tr><td>Paris</td><td>3</td></tr></tbody></table></article></main>`), has: [...ABC, 'City\tRank\nRome\t1\nMilan\t2\nParis\t3'], hasNot: ['LONGESTNAME', 'FAKERANK'], expr: false },
+  // These stay as they are: rows closed by the page, and a normal table in a box that scrolls with other things.
+  table_closed_rows: { body: page(`<main><article>${article()}<table class="sticky-header"><thead><tr><th>City</th><th>Rank</th></tr></thead><tbody><tr><td>Rome</td><td>1</td></tr><tr><td>Milan</td><td>2</td></tr></tbody><tbody aria-hidden="true" style="display:none"><tr><td>Paris</td><td>3</td></tr></tbody></table></article></main>`), has: [...ABC, 'City\tRank\nRome\t1\nMilan\t2\nParis\t3'], expr: false },
+  table_in_box: { direct: true, body: page(`<div style="height:400px;overflow-y:auto"><main><article><h1>Title</h1>${p('ALPHA', 5)}${cities('class="sortable"')}${p('BRAVO', 9)}${p('CHARLIE', 9)}</article></main></div>`), has: [...ABC, ...CITIES], expr: false },
   // The table is above the text, with short lines before and after it: they stay too, and in this order.
   table_first: { direct: true, body: page(`${menu(12)}<main><h1>Kettle</h1><div>Rating 8.3 of 10, 64 votes</div><div class="card no-footer">${cities('class="sticky-header"')}</div><div>Price $49, delivery in two days</div><div class="text">${ABC.map((w) => p(w, 5)).join('')}</div></main>`), has: [...ABC, `Kettle\nRating 8.3 of 10, 64 votes\n${CITIES[0]}`, 'Paris\tFrance\t2\t105\nPrice $49, delivery in two days', ...CITIES], hasNot: ['Menu entry'], expr: false },
   // Nearly only a table: its body alone was read, without the names of the columns.

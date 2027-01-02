@@ -444,6 +444,11 @@ function addWarning(r, text) {
   r.warning = r.warning ? `${r.warning}; ${text}` : text;
 }
 
+// Tables that draw only what is in view, not read to their end.
+function cutTablesWarning(cut) {
+  return `the page has a table that is not complete here: ${cut.join('; ')}`;
+}
+
 function onlyMenuWarning(chars) {
   return `apart from menus, header and footer the page shows only ${chars} characters: its content may not have loaded (read it with --expr or camofox.mjs tab), or the page has nothing else`;
 }
@@ -611,6 +616,7 @@ async function camofoxRead(url, opts, ctx, steps, start) {
       const r = finish(url, steps, start, ctx, { ok: true, content: c.content, chars: c.content.length, title, ...meta, source: c.source });
       if (c.pdf) r.pdf = c.pdf;
       if (item.frames) r.frames = item.frames;
+      if (item.cutTables) addWarning(r, cutTablesWarning(item.cutTables));
       if (item.onlyMenu !== undefined) {
         addWarning(r, onlyMenuWarning(item.onlyMenu));
         r.weak = true;
@@ -752,6 +758,7 @@ async function processCloak(urls, opts) {
     if (poor) r.reason = poor;
     else {
       if (it.frames) r.frames = it.frames;
+      if (it.cutTables) addWarning(r, cutTablesWarning(it.cutTables));
       if (opts.expr && isEmptyList(it.content)) addWarning(r, EMPTY_LIST_WARNING);
       if (it.httpStatus >= 400 && !it.challengeResolved) addWarning(r, httpWarning(it.httpStatus));
       if (!opts.expr && it.onlyMenu !== undefined) {
