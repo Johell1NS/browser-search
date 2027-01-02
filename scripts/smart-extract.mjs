@@ -449,8 +449,6 @@ function cutTablesWarning(cut) {
   return `the page has a table that is not complete here: ${cut.join('; ')}`;
 }
 
-const CHANGING_WARNING = 'the page was still changing when it was read: some of its content may be missing or provisional';
-
 function onlyMenuWarning(chars) {
   return `apart from menus, header and footer the page shows only ${chars} characters: its content may not have loaded (read it with --expr or camofox.mjs tab), or the page has nothing else`;
 }
@@ -511,11 +509,7 @@ async function camofoxExpr(url, opts, ctx, steps, start) {
   const block1 = interstitialReason(s1.data?.interstitial) || blockReason(v1, s1.data?.pageChars) || wallReason(s1.data?.shortPage);
   if (block1) return blockedPage('camofox-evaluate', s1, block1);
   let str = tryResult('camofox-evaluate', s1);
-  if (str !== null) {
-    const r = finish(url, steps, start, ctx, { ok: true, content: str, chars: str.length, source: 'camofox-evaluate' });
-    if (s1.data.changing) addWarning(r, CHANGING_WARNING);
-    return r;
-  }
+  if (str !== null) return finish(url, steps, start, ctx, { ok: true, content: str, chars: str.length, source: 'camofox-evaluate' });
 
   // A file that Firefox downloads instead of showing, a refused address or a site that does not open (already tried
   // twice): another try would end the same way.
@@ -623,7 +617,6 @@ async function camofoxRead(url, opts, ctx, steps, start) {
       if (c.pdf) r.pdf = c.pdf;
       if (item.frames) r.frames = item.frames;
       if (item.cutTables) addWarning(r, cutTablesWarning(item.cutTables));
-      if (item.changing) addWarning(r, CHANGING_WARNING);
       if (item.onlyMenu !== undefined) {
         addWarning(r, onlyMenuWarning(item.onlyMenu));
         r.weak = true;
@@ -717,7 +710,7 @@ async function processCloak(urls, opts) {
   if (process.env.BROWSER_SEARCH_TEST_UNSAFE === '1') args.push('--unsafe', '--no-rate-limit');
   const rounds = Math.ceil(urls.length / conc);
   log(`CloakBrowser: ${urls.length} URL(s)`);
-  const res = await run(CLOAK, args, { timeout: rounds * (nav + 50000) + 20000 });
+  const res = await run(CLOAK, args, { timeout: rounds * (nav + 40000) + 20000 });
 
   let items;
   if (urls.length === 1 && res.data && !res.data.results) items = [res.data];
@@ -766,7 +759,6 @@ async function processCloak(urls, opts) {
     else {
       if (it.frames) r.frames = it.frames;
       if (it.cutTables) addWarning(r, cutTablesWarning(it.cutTables));
-      if (it.changing) addWarning(r, CHANGING_WARNING);
       if (opts.expr && isEmptyList(it.content)) addWarning(r, EMPTY_LIST_WARNING);
       if (it.httpStatus >= 400 && !it.challengeResolved) addWarning(r, httpWarning(it.httpStatus));
       if (!opts.expr && it.onlyMenu !== undefined) {
