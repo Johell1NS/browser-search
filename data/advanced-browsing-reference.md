@@ -152,7 +152,7 @@ With `--expr` the content is the expression's result (`format: "expr"`); `exprEm
 
 ### Timing
 
-Navigation waits for `domcontentloaded` (up to `--timeout`), then for network idle at most 5s. Some heavy pages show their whole text long before `domcontentloaded` fires: when the timeout expires and the page already has text, it is read anyway and the result has `partialLoad: true`. `--wait <ms>` (default 1000) is the maximum extra time for the page text to settle and ends earlier on static pages. A page that is still loading data or computing is then given up to 10 s more, and `changing: true` means that it was still changing at the end. A detected challenge is given up to 20s to resolve.
+Navigation waits for `domcontentloaded` (up to `--timeout`), then for network idle at most 5s. Some heavy pages show their whole text long before `domcontentloaded` fires: when the timeout expires and the page already has text, it is read anyway and the result has `partialLoad: true`. `--wait <ms>` (default 1000) is the maximum extra time for the page text to settle and ends earlier on static pages. A detected challenge is given up to 20s to resolve.
 
 ### Lazy loading (scroll)
 
