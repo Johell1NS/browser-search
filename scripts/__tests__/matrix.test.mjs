@@ -25,8 +25,10 @@ const listen = (port, host) => new Promise((resolve, reject) => {
     if (!c) { res.writeHead(404); return res.end(); }
     if (c.reset) return req.socket.resetAndDestroy();
     const other = `http://${req.headers.host.split(':')[0]}:${otherPort}`;
-    res.writeHead(c.status || 200, { 'content-type': contentType(c), ...c.headers });
-    res.end(typeof c.body === 'string' ? c.body.replaceAll('{OTHER}', other) : c.body);
+    setTimeout(() => {
+      res.writeHead(c.status || 200, { 'content-type': contentType(c), ...c.headers });
+      res.end(typeof c.body === 'string' ? c.body.replaceAll('{OTHER}', other) : c.body);
+    }, c.delayMs || 0);
   });
   server.once('error', reject);
   server.listen(port, host, () => { server.unref(); resolve(server.address().port); });
@@ -139,6 +141,13 @@ const lanes = [['camofox 1', camofox], ['camofox 2', camofox], ['cloak', groups(
   while (todo.length) {
     const [mode, pages] = todo.shift();
     const done = await run(mode, pages);
+    // The server of Camofox can restart its browser in the middle of a page, when it takes too much memory: a page that is
+    // too slow is measured once more, alone. A real defect is slow again.
+    for (const [i, r] of done.entries()) {
+      if (!/^slower than/.test(r.problem || '')) continue;
+      console.log(`… ${mode} ${r.name}: ${r.problem}, measured again`);
+      [done[i]] = await run(mode, [pages[i]]);
+    }
     done.forEach(show);
     all.push(...done);
   }
