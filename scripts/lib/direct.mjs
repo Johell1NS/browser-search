@@ -133,8 +133,9 @@ export async function closeReaders() {
 const ARTICLE_MIN_CHARS = 1000;
 const ARTICLE_SURE_CHARS = 2000;
 
-function incompleteReason({ own, pageChars, empty }) {
+function incompleteReason({ own, pageChars, empty, partial }) {
   if (empty) return `the HTML has an empty box (${empty}) that a script fills`;
+  if (partial) return 'a table of the page does not have all its rows in the HTML';
   if (!own) return 'no article in the HTML of the page';
   if (own < ARTICLE_MIN_CHARS) return `only ${own} characters of article in the HTML of the page`;
   if (own < ARTICLE_SURE_CHARS && own * 3 < pageChars) return `the article in the HTML (${own} characters) is a small part of the page`;

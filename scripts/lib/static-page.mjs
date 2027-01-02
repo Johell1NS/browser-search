@@ -127,6 +127,13 @@ function emptyBox(document) {
   return el ? (el.id ? `#${el.id}` : `<${el.localName}>`) : null;
 }
 
+// A table whose rows in the HTML are not its rows: some are missing (the page draws only those in view), or one is there only
+// to know how wide the columns are (see virtual-table.mjs).
+function partialTable(document) {
+  return [...document.querySelectorAll('[aria-rowcount]')].some((el) => Number(el.getAttribute('aria-rowcount')) > el.querySelectorAll('tr, [role="row"]').length)
+    || [...document.querySelectorAll('table tbody[aria-hidden="true"], table tr[aria-hidden="true"]')].some((el) => el.textContent.trim());
+}
+
 // [width, height] of a frame as its tag says, or null when it is not shown. Without numbers it can be of any size.
 function frameSize(el) {
   if (hidden(el) || (el.parentElement && !visible(el.parentElement))) return null;
@@ -156,10 +163,11 @@ export function readHtml(html, url, { frame = false } = {}) {
   const refresh = refreshAfter(document);
   if (refresh !== null && refresh <= 10) return { refresh };
   const empty = emptyBox(document); // before the extraction, that can change the page
+  const partial = partialTable(document);
   const href = document.querySelector('base[href]')?.getAttribute('href');
   const frames = frame ? [] : framesOf(document, frameSize, href && URL.canParse(href, url) ? new URL(href, url).href : url);
   const consent = frame && isConsent(document, innerText(document.body));
   extract ||= extractor();
   const { whole, ...page } = extract(document, window, new URL(url), { SHOW_TEXT: 4 }, { DOCUMENT_POSITION_FOLLOWING: 4 }, styleOf);
-  return { empty, ...page, ...(frames.length ? { frames } : {}), ...(frame ? { whole, consent } : {}) };
+  return { empty, partial, ...page, ...(frames.length ? { frames } : {}), ...(frame ? { whole, consent } : {}) };
 }

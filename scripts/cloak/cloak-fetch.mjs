@@ -12,6 +12,7 @@ import { RateLimiter } from './lib/rate-limiter.mjs';
 import { acquireSession } from './lib/session.mjs';
 import { splitEquals, unknownOption, wholeNumber } from '../lib/args.mjs';
 import { ADD_LEAD_FN, ADD_PANELS_FN, ARTICLE_TEXT_FN, CLEAN_CLONE_EXPR, APART_FRAME, EMBEDDED_TEXT_EXPR, FRAMES_EXPR, FULLER_TEXT_FN, MAIN_MIN_CHARS, MAIN_TEXT_EXPR, MAIN_WAIT_MS, ONLY_MENU_CHARS, PAGE_KIND_EXPR, PAGE_TEXT_EXPR, RESTORE_TABLES_FN, XML_PAGE_FN, domToText } from '../camofox/page-clone.mjs';
+import { tableReader } from '../camofox/virtual-table.mjs';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -490,6 +491,9 @@ async function fetchInContext(context, url, opts, existingPage = null) {
     let content;
     let exprError = null;
     const meta = {};
+    // The tables that draw only the rows in view become whole tables, before the text is read.
+    const tables = tableReader((e) => withTimeout(page.evaluate(e), 25000, 'tables').catch(() => null));
+    if (!opts.expr && !xml && !kind?.text && format !== 'html') await tables.draw();
     if (opts.expr) {
       format = 'expr';
       try { content = await evalExpr(page, opts.expr); } catch (e) { content = ''; exprError = String(e?.message || e).split('\n')[0]; }
@@ -505,7 +509,9 @@ async function fetchInContext(context, url, opts, existingPage = null) {
       content = await pageText(page);
       format = 'text';
     } else if (format === 'readability') {
-      const art = await extractReadability(page);
+      let art = await extractReadability(page);
+      // Added while the page was being read, by a page that was still drawing itself: it is read again.
+      for (let i = 0; i < 2 && await tables.draw(); i++) art = await extractReadability(page);
       // Page metadata (meta tags, JSON-LD): kept even when the plain text is used instead.
       if (art?.publishedTime) meta.publishedTime = art.publishedTime;
       if (art?.byline) meta.byline = art.byline;
@@ -535,6 +541,7 @@ async function fetchInContext(context, url, opts, existingPage = null) {
     } else {
       content = await pageText(page);
     }
+    if (tables.missing()) meta.cutTables = tables.missing();
 
     const interstitial = passed && !passed.passed && !INCOMPLETE[passed.type] ? passed.type : null;
     // After an intermediate page the first response says nothing about the page that was read.

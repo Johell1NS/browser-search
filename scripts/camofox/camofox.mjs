@@ -8,6 +8,7 @@ import * as client from "./camofox-client.mjs";
 import { MAIN_WAIT_MS, ONLY_MENU_CHARS, withExprError, XML_PAGE_FN } from "./page-clone.mjs";
 import { netError } from "./net-error.mjs";
 import { selectOption } from "./select-option.mjs";
+import { fixStructure, READ_TABLES_EXPR, tableReader } from "./virtual-table.mjs";
 import { isEmptyList, isEmptyResult } from "../lib/expr-result.mjs";
 import { INCOMPLETE, PAGE_STATUS_EXPR, passInterstitial } from "../lib/interstitial.mjs";
 import { acquireLock, eventSince, lastSeen, lockedByOthers, markEvent } from "../lib/coordination.mjs";
@@ -727,6 +728,7 @@ async function readPdfText(tabId, { budgetMs = 20000, firefoxOnly = false } = {}
     if (typeof pdf.text === "string" && !pdf.text.trim()) pdf.text = "";
     return pdf;
   } catch (err) {
+    if (isTabGone(err)) throw err;
     client.logStep(`Lettura PDF fallita: ${err.message.slice(0, 120)}`);
     return null;
   }
@@ -742,7 +744,8 @@ async function readXml(tabId) {
   try {
     return (await client.evaluate(tabId, `${XML_PAGE_FN}()`))?.result || null;
   } catch (err) {
-    client.logStep(`Lettura XML fallita: ${err.message.slice(0, 120)}`);
+    if (isTabGone(err)) throw err;
+    client.logStep(`Non si e' potuto controllare se la pagina e' un XML: ${err.message.slice(0, 120)}`);
     return null;
   }
 }
@@ -768,7 +771,9 @@ async function evaluateExpr(tabId, expression, wait = null) {
   try {
     result = (await client.evaluate(tabId, withExprError(expression)))?.result ?? null;
   } catch (err) {
-    if (![400, 500].includes(err.status) || (await client.evaluate(tabId, "1").catch(() => null))?.result !== 1) throw err;
+    if (![400, 500].includes(err.status)) throw err;
+    const alive = await client.evaluate(tabId, "1").catch((e) => { if (isTabGone(e)) throw e; return null; });
+    if (alive?.result !== 1) throw err;
     return { result: null, exprError: whyNotRun(err.status, expression) };
   }
   const failed = typeof result?.__bsExprError === "string";
@@ -777,6 +782,15 @@ async function evaluateExpr(tabId, expression, wait = null) {
     return evaluateExpr(tabId, expression);
   }
   return failed ? { result: null, exprError: result.__bsExprError.slice(0, 300) } : { result };
+}
+
+// Lo snapshot con tutte le righe delle tabelle che disegnano solo quelle in vista. Si leggono prima: i ref valgono per la
+// pagina com'e' dopo.
+async function snapshotWithTables(tabId) {
+  const found = (await client.evaluate(tabId, READ_TABLES_EXPR).catch(() => null))?.result;
+  const res = await client.snapshot(tabId);
+  fixStructure(res?.structure, found);
+  return res;
 }
 
 async function cmdReadability(urls, { minChars = 0 } = {}) {
@@ -800,6 +814,7 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
       let kind = null;
       let mainChars = null;
       let frames = [];
+      let cut = null;
 
       await withRecoverableTab(url, async (tabId, tab) => {
         navInfo = navStatus(tab);
@@ -830,6 +845,12 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
           const left = deadlineMs > 0 ? deadlineMs - process.uptime() * 1000 - 10000 : Infinity;
           mainChars = await client.waitForMain(tabId, Math.min(MAIN_WAIT_MS, left));
         }
+        // Le tabelle che disegnano solo le righe in vista diventano tabelle intere, prima di leggere il testo. Si controlla
+        // anche dopo: una pagina che si sta ancora disegnando puo' averne aggiunta una nel frattempo, e allora si rilegge.
+        const tables = tableReader(async (e) => (await client.evaluate(tabId, e).catch(() => null))?.result);
+        const drawTables = () => tables.draw(deadlineMs > 0 ? deadlineMs - process.uptime() * 1000 - 10000 : Infinity);
+        await drawTables();
+        let rereads = 2;
         let fuller = null;
         const maxAttempts = 2;
         for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -851,10 +872,11 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
             }
           }
           if (parsed?.pageChars) pageChars = parsed.pageChars;
-          if (parsed?.fuller) fuller = parsed.fuller;
+          if (parsed) fuller = parsed.fuller || null;
           if (parsed?.text) {
             own = parsed.own;
             readabilityResult = { title: parsed.title, text: parsed.text, excerpt: parsed.excerpt, length: parsed.length, publishedTime: parsed.publishedTime || null, byline: parsed.byline || null };
+            if (rereads-- > 0 && await drawTables()) { attempt--; continue; }
             break;
           }
           if (attempt < maxAttempts) {
@@ -863,6 +885,7 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
           }
         }
 
+        cut = tables.missing();
         const tooShort = readabilityResult && minChars > 0 && readabilityResult.text.trim().length < minChars;
         // Meno di 1000 caratteri utili (senza link e testo nascosto) e meno di un terzo della pagina: di solito
         // Readability ha scelto il blocco sbagliato (riquadro laterale, menu). Stessa regola di cloak-fetch.mjs.
@@ -911,6 +934,7 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
       if (kind?.media) item.media = kind.media;
       if (kind?.text) item.textFile = true;
       if (frames.length) item.frames = frames;
+      if (cut) item.cutTables = cut;
       if (mainChars !== null && mainChars < ONLY_MENU_CHARS) item.onlyMenu = mainChars;
       if (renderedText) item.renderedText = renderedText;
       // Con un errore HTTP serve la lunghezza di tutta la pagina: una pagina corta e' il blocco, non il contenuto.
@@ -965,7 +989,7 @@ async function cmdEvaluate(url, expression) {
 async function cmdSnapshot(url) {
   await ensureBrowser();
   const item = await withRecoverableTab(url, async (tabId, tab) => {
-    const res = await client.snapshot(tabId);
+    const res = await snapshotWithTables(tabId);
     return { url, snapshot: res, ...navStatus(tab) };
   }, { waitMs: 1000 });
   ok(item);
@@ -1111,7 +1135,7 @@ async function cmdTab(sub, args) {
     }
     case "snapshot": {
       if (args.length === 0) usage();
-      const res = await client.snapshot(args[0]);
+      const res = await snapshotWithTables(args[0]);
       ok({ snapshot: res });
       return;
     }
@@ -1134,13 +1158,7 @@ async function cmdTab(sub, args) {
     case "select": {
       if (args.length < 3) usage();
       const [tabId, ref, ...optParts] = args;
-      let res;
-      try {
-        res = await selectOption(client, tabId, ref, optParts.join(" "));
-      } catch (err) {
-        fail(err.message);
-      }
-      ok(res);
+      ok(await selectOption(client, tabId, ref, optParts.join(" ")));
       return;
     }
     case "press": {
@@ -1176,17 +1194,18 @@ async function cmdTab(sub, args) {
     }
     case "screenshot": {
       const { target: tabId, ...shot } = screenshotArgs(args);
-      try {
-        await saveScreenshot(tabId, shot);
-      } catch (err) {
-        fail(err.message);
-      }
+      await saveScreenshot(tabId, shot);
       ok({ screenshot: shot.out });
       return;
     }
     case "extract": {
       if (args.length < 2) usage();
-      const schema = JSON.parse(args[1]);
+      let schema;
+      try {
+        schema = JSON.parse(args[1]);
+      } catch (err) {
+        fail(`the schema is not valid JSON: ${err.message}`);
+      }
       const res = await client.extract(args[0], schema);
       ok(res);
       return;
@@ -1226,82 +1245,111 @@ async function cmdTab(sub, args) {
 
 const [,, , ...args] = process.argv;
 
-if (!["health", "start", "stop", "tab"].includes(subcommand) || args[0] === "open") await waitForRepair();
-
-// CAMOFOX_SKIP_PREPARE=1: the caller (smart-extract) already ran "prepare" once, so parallel
-// processes neither check the storage age nor race to reset it while tabs are open.
-if (!process.env.CAMOFOX_SKIP_PREPARE && (["readability", "evaluate", "snapshot", "screenshot", "pdf"].includes(subcommand) || (subcommand === "tab" && args[0] === "open"))) {
-  await maybeResetStorage();
+// What the caller reads of an error that no command has handled.
+function explain(err) {
+  const msg = String(err?.message || err);
+  const onOpenTab = subcommand === "tab" && args[0] !== "open";
+  const reopen = 'open the page again with "tab open"';
+  // The server closes the tabs by itself when its browser uses too much memory, crashes or opens 3 dead pages in a row.
+  if (onOpenTab && isTabGone(err)) {
+    return `the tab ${args[1]} is not open in Camofox: the server has closed it (it restarts its browser when it uses too much memory), or the tabId is wrong. To go on, ${reopen} and repeat the steps done on it: tabId and refs will be new (${msg})`;
+  }
+  if (msg === "fetch failed") {
+    return `Camofox not reachable at ${client.BASE_URL} (${err.cause?.code || err.cause?.message || msg})${onOpenTab ? `: ${reopen}, which also starts Camofox when it is stopped` : ""}`;
+  }
+  if (err?.name === "TimeoutError") return `timeout: Camofox did not answer in time (${msg})`;
+  return msg;
 }
 
-switch (subcommand) {
-  case "health":
-    await cmdHealth();
-    break;
-  case "prepare": {
-    // periodic storage cleanup + browser ready: run once before several commands in parallel.
-    // /health can report a running browser that no longer opens tabs: a test tab is opened,
-    // and the browser is restarted if it does not open.
-    let recovered = false;
-    try {
-      await maybeResetStorage();
-      await ensureBrowser();
-      const since = Date.now();
-      if (await isBrowserStuck()) {
-        if (NO_RECOVERY) throw new Error("camofox_stuck: tabs do not open");
-        await recoverStuckBrowser(since);
-        recovered = true;
-        if (await isBrowserStuck()) throw new Error("camofox_stuck: tabs still do not open after the browser restart");
+async function main() {
+  if (!["health", "start", "stop", "tab"].includes(subcommand) || args[0] === "open") await waitForRepair();
+
+  // CAMOFOX_SKIP_PREPARE=1: the caller (smart-extract) already ran "prepare" once, so parallel
+  // processes neither check the storage age nor race to reset it while tabs are open.
+  if (!process.env.CAMOFOX_SKIP_PREPARE && (["readability", "evaluate", "snapshot", "screenshot", "pdf"].includes(subcommand) || (subcommand === "tab" && args[0] === "open"))) {
+    await maybeResetStorage();
+  }
+
+  switch (subcommand) {
+    case "health":
+      await cmdHealth();
+      break;
+    case "prepare": {
+      // periodic storage cleanup + browser ready: run once before several commands in parallel.
+      // /health can report a running browser that no longer opens tabs: a test tab is opened,
+      // and the browser is restarted if it does not open.
+      let recovered = false;
+      try {
+        await maybeResetStorage();
+        await ensureBrowser();
+        const since = Date.now();
+        if (await isBrowserStuck()) {
+          if (NO_RECOVERY) throw new Error("camofox_stuck: tabs do not open");
+          await recoverStuckBrowser(since);
+          recovered = true;
+          if (await isBrowserStuck()) throw new Error("camofox_stuck: tabs still do not open after the browser restart");
+        }
+      } catch (err) {
+        fail(String(err.message || err));
       }
-    } catch (err) {
-      fail(String(err.message || err));
+      ok({ ready: true, ...(recovered ? { recovered: true } : {}) });
+      break;
     }
-    ok({ ready: true, ...(recovered ? { recovered: true } : {}) });
-    break;
+    case "probe":
+      ok({ healthy: !(await isBrowserStuck()) });
+      break;
+    case "start":
+      await cmdStart();
+      break;
+    case "stop":
+      await cmdStop();
+      break;
+    case "readability": {
+      const mcIdx = args.indexOf("--min-chars");
+      const minChars = mcIdx >= 0 ? parseInt(args[mcIdx + 1], 10) || 0 : 0;
+      const urls = args.filter((a, i) => !(a === "--min-chars" || (mcIdx >= 0 && i === mcIdx + 1)));
+      if (urls.length === 0) usage();
+      await cmdReadability(urls, { minChars });
+      break;
+    }
+    case "evaluate": {
+      if (args.length < 2) usage();
+      const [url, ...exprParts] = args;
+      await cmdEvaluate(url, exprParts.join(" "));
+      break;
+    }
+    case "snapshot": {
+      if (args.length === 0) usage();
+      await cmdSnapshot(args[0]);
+      break;
+    }
+    case "screenshot": {
+      await cmdScreenshot(args);
+      break;
+    }
+    case "pdf": {
+      if (args.length === 0) usage();
+      await cmdPdf(args[0], args[1] || null);
+      break;
+    }
+    case "tab": {
+      const [sub, ...tabArgs] = args;
+      if (!sub) usage();
+      await cmdTab(sub, tabArgs);
+      break;
+    }
+    default:
+      usage();
   }
-  case "probe":
-    ok({ healthy: !(await isBrowserStuck()) });
-    break;
-  case "start":
-    await cmdStart();
-    break;
-  case "stop":
-    await cmdStop();
-    break;
-  case "readability": {
-    const mcIdx = args.indexOf("--min-chars");
-    const minChars = mcIdx >= 0 ? parseInt(args[mcIdx + 1], 10) || 0 : 0;
-    const urls = args.filter((a, i) => !(a === "--min-chars" || (mcIdx >= 0 && i === mcIdx + 1)));
-    if (urls.length === 0) usage();
-    await cmdReadability(urls, { minChars });
-    break;
+}
+
+// Every command ends with a JSON, also when it fails.
+try {
+  await main();
+} catch (err) {
+  // While abortAndExit closes the tabs, the command on them fails: the reason to report is that of the abort.
+  if (!aborting) {
+    await Promise.allSettled([...openTabs].map(closeTrackedTab)); // e.g. "tab open" that failed after opening it
+    fail(explain(err));
   }
-  case "evaluate": {
-    if (args.length < 2) usage();
-    const [url, ...exprParts] = args;
-    await cmdEvaluate(url, exprParts.join(" "));
-    break;
-  }
-  case "snapshot": {
-    if (args.length === 0) usage();
-    await cmdSnapshot(args[0]);
-    break;
-  }
-  case "screenshot": {
-    await cmdScreenshot(args);
-    break;
-  }
-  case "pdf": {
-    if (args.length === 0) usage();
-    await cmdPdf(args[0], args[1] || null);
-    break;
-  }
-  case "tab": {
-    const [sub, ...tabArgs] = args;
-    if (!sub) usage();
-    await cmdTab(sub, tabArgs);
-    break;
-  }
-  default:
-    usage();
 }
