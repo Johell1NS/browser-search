@@ -13,6 +13,7 @@ import { acquireSession } from './lib/session.mjs';
 import { splitEquals, unknownOption, wholeNumber } from '../lib/args.mjs';
 import { ADD_LEAD_FN, ADD_PANELS_FN, ARTICLE_TEXT_FN, CLEAN_CLONE_EXPR, APART_FRAME, EMBEDDED_TEXT_EXPR, FRAMES_EXPR, FULLER_TEXT_FN, MAIN_MIN_CHARS, MAIN_TEXT_EXPR, MAIN_WAIT_MS, ONLY_MENU_CHARS, PAGE_KIND_EXPR, PAGE_TEXT_EXPR, RESTORE_TABLES_FN, XML_PAGE_FN, domToText } from '../camofox/page-clone.mjs';
 import { tableReader } from '../camofox/virtual-table.mjs';
+import { CALM_MAX_MS, waitForCalm } from '../lib/calm.mjs';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -471,6 +472,8 @@ async function fetchInContext(context, url, opts, existingPage = null) {
     // An error page is short and stays so.
     let mainChars = null;
     if (!kind?.text && (passed?.passed || !(navResponse?.status?.() >= 400))) mainChars = await waitForPageText(page, MAIN_WAIT_MS);
+    // What is on the page can still be replaced: it is read when the page has stopped working.
+    const calm = mainChars === null || partialLoad || await waitForCalm((e) => withTimeout(page.evaluate(e), CALM_MAX_MS, 'evaluate'));
 
     if (opts.scroll) {
       let prev = 0;
@@ -542,6 +545,7 @@ async function fetchInContext(context, url, opts, existingPage = null) {
       content = await pageText(page);
     }
     if (tables.missing()) meta.cutTables = tables.missing();
+    if (!calm) meta.changing = true;
 
     const interstitial = passed && !passed.passed && !INCOMPLETE[passed.type] ? passed.type : null;
     // After an intermediate page the first response says nothing about the page that was read.

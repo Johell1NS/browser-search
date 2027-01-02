@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { markSeen, serviceKey } from "../lib/coordination.mjs";
+import { waitForCalm as waitCalm } from "../lib/calm.mjs";
 import { blockedRedirect, blockedUrl } from "../cloak/lib/url-validation.mjs";
 import { ADD_LEAD_FN, ADD_PANELS_FN, ARTICLE_TEXT_FN, CLEAN_CLONE_EXPR, EMBEDDED_TEXT_EXPR, FRAMES_EXPR, FULLER_TEXT_FN, MAIN_MIN_CHARS, MAIN_TEXT_EXPR, PAGE_KIND_EXPR, PAGE_TEXT_EXPR, RESTORE_TABLES_FN } from "./page-clone.mjs";
 
@@ -262,6 +263,16 @@ async function waitForSettle(tabId, maxMs = 2000) {
   }
 }
 
+// Waits until the page has stopped working (lib/calm.mjs). Returns false when it was still changing after maxMs.
+async function waitForCalm(tabId, maxMs) {
+  const deadline = Date.now() + Math.round(maxMs); // a timeout with decimals is refused by Node
+  return waitCalm(async (expression) => (await request("POST", `/tabs/${tabId}/evaluate`, {
+    body: { userId: USER_ID, expression },
+    timeoutMs: Math.max(1000, deadline - Date.now()),
+    quiet: true,
+  }))?.result, maxMs);
+}
+
 // Waits until the page (its elements and its text) has not changed for quietMs, at most maxMs: the time for what a
 // page that already shows some text draws later.
 async function waitForQuiet(tabId, quietMs, maxMs) {
@@ -386,5 +397,6 @@ export {
   waitForMain,
   getReadabilityJs,
   waitForSettle,
+  waitForCalm,
   waitForQuiet,
 };

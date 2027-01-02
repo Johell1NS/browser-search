@@ -12,6 +12,7 @@
 //   direct         true: the plain request is enough, without a browser. All the others must be left to the browsers, or
 //                  refused: direct.test.mjs checks every page, and wants the same words
 //   once           true: one step is enough, the page must not be read again
+//   delayMs        the server answers after this time
 //   expr           expression to use instead of document.body.innerText (false: page not tried with --expr)
 
 const S = 'Regular maintenance of the tank needs care and patience, with frequent checks of the level and of the temperature. ';
@@ -155,6 +156,21 @@ export const PAGES = {
   half_script: { find: { has: ['ALPHA', 'CHARLIE'], hasNot: ['BRAVO'] }, agent: {}, body: page(`<main><article><h1>Title</h1>${p('ALPHA', 5)}<div id="rest"></div></article></main>${late(p('BRAVO', 5) + p('CHARLIE', 5), 50, 'rest')}`), has: ABC, expr: false },
   list_script: { agent: {}, body: page(`${menu(200)}<div class="about"><h1>Issues</h1>${p('ALPHA', 7)}${p('BRAVO', 7)}</div><div id="items"></div>${late(Array.from({ length: 30 }, (_, i) => `<p>CHARLIE${i} does not start when the level of the tank is low, and the lamp on the front stays red</p>`).join(''), 50, 'items')}`), has: ['CHARLIE7'], expr: false },
   root_script: { agent: {}, body: page(`<div class="intro"><h1>Title</h1>${p('ALPHA', 15)}${p('BRAVO', 15)}</div><div id="root"></div>${late(p('CHARLIE', 15), 50)}`), has: ABC, expr: false },
+
+  // ── Pages that still work after they have shown a text ──
+  // late_tab: the first tab is replaced by the one of the address when the site answers and the page has done its sums, as
+  // the apps made with Gradio do. While it computes, the page shows no change and asks for nothing.
+  late_tab: { body: page(`<main id="root"><h1>First tab</h1>${p('WRONGTAB', 5)}</main><script>
+    const busy = (ms) => { const end = performance.now() + ms; while (performance.now() < end); };
+    const work = (n) => { busy(500); if (n) setTimeout(work, 60, n - 1); else document.getElementById('root').innerHTML = ${JSON.stringify(article())}; };
+    fetch('/slow_data').then((r) => r.json()).then(() => setTimeout(work, 60, 4));
+  </script>`), has: ABC, hasNot: ['WRONGTAB'], maxMs: 9000 },
+  // Nothing to wait for, in every mode.
+  still: { body: page(`<main>${article()}</main><script>1</script>`), has: ABC, maxMs: 6000 },
+  // It asks the site for news forever, and nothing changes: it must not cost the whole wait.
+  polling: { body: page(`<main>${article()}</main><script>setInterval(() => fetch('/data'), 300)</script>`), has: ABC, maxMs: 15000 },
+  // It never stops: it is read as it is, with a warning.
+  never_still: { body: page(`<main>${article()}<div id="root"></div></main><script>let n = 0; setInterval(() => { document.getElementById('root').innerHTML = ${JSON.stringify(p('More', 2))}.repeat(++n % 2 * 3); }, 400)</script>`), want: 'warn', has: ABC },
   redirect: { status: 302, headers: { location: '/article' }, body: '', has: ABC },
   meta_refresh: { body: page('<p>Redirecting…</p>', '<meta http-equiv="refresh" content="1;url=/article">'), has: ABC, expr: false },
 
@@ -225,6 +241,8 @@ export const PAGES = {
 
 // Parts of the pages above, never read alone.
 export const PARTS = {
+  data: { type: 'application/json', body: '{}' },
+  slow_data: { type: 'application/json', body: '{}', delayMs: 500 },
   part: { body: page('<p>CHARLIE2 does not start, for spare parts.</p>') },
   part_403: { status: 403, body: page('<h1>Forbidden</h1>') },
   ad: { body: page(`<p>ADVERT ${S}</p>`) },

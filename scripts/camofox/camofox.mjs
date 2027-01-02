@@ -5,6 +5,7 @@ import { dirname, join, basename } from "node:path";
 import { tmpdir, homedir } from "node:os";
 import { execSync } from "node:child_process";
 import * as client from "./camofox-client.mjs";
+import { CALM_MAX_MS } from "../lib/calm.mjs";
 import { MAIN_WAIT_MS, ONLY_MENU_CHARS, withExprError, XML_PAGE_FN } from "./page-clone.mjs";
 import { netError } from "./net-error.mjs";
 import { selectOption } from "./select-option.mjs";
@@ -813,6 +814,7 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
       let consentBanner = '';
       let kind = null;
       let mainChars = null;
+      let calm = true;
       let frames = [];
       let cut = null;
 
@@ -844,6 +846,8 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
         if (!(navInfo.httpStatus >= 400)) {
           const left = deadlineMs > 0 ? deadlineMs - process.uptime() * 1000 - 10000 : Infinity;
           mainChars = await client.waitForMain(tabId, Math.min(MAIN_WAIT_MS, left));
+          // Cio' che si vede puo' essere provvisorio: si legge quando la pagina ha finito di lavorare.
+          calm = await client.waitForCalm(tabId, Math.min(CALM_MAX_MS, deadlineMs > 0 ? deadlineMs - process.uptime() * 1000 - 10000 : Infinity));
         }
         // Le tabelle che disegnano solo le righe in vista diventano tabelle intere, prima di leggere il testo. Si controlla
         // anche dopo: una pagina che si sta ancora disegnando puo' averne aggiunta una nel frattempo, e allora si rilegge.
@@ -935,6 +939,7 @@ async function cmdReadability(urls, { minChars = 0 } = {}) {
       if (kind?.text) item.textFile = true;
       if (frames.length) item.frames = frames;
       if (cut) item.cutTables = cut;
+      if (!calm) item.changing = true;
       if (mainChars !== null && mainChars < ONLY_MENU_CHARS) item.onlyMenu = mainChars;
       if (renderedText) item.renderedText = renderedText;
       // Con un errore HTTP serve la lunghezza di tutta la pagina: una pagina corta e' il blocco, non il contenuto.
@@ -974,7 +979,10 @@ async function cmdEvaluate(url, expression) {
     // scadenza interna per ripetere l'espressione e leggere il testo.
     const wait = xml || kind?.text ? null
       : () => client.waitForQuiet(tabId, 1000, Math.min(3000, deadlineMs > 0 ? deadlineMs - process.uptime() * 1000 - 4000 : Infinity));
-    const item = { url, ...(await evaluateExpr(tabId, expression, wait)), ...navStatus(tab) };
+    // Restano 10 s della scadenza interna, perche' un'espressione puo' aspettare da sola.
+    const calm = !wait || tab.httpStatus >= 400
+      || await client.waitForCalm(tabId, Math.min(CALM_MAX_MS, deadlineMs > 0 ? deadlineMs - process.uptime() * 1000 - 10000 : Infinity));
+    const item = { url, ...(await evaluateExpr(tabId, expression, wait)), ...navStatus(tab), ...(calm ? {} : { changing: true }) };
     // Il risultato non dice se la pagina e' quella giusta: un blocco si riconosce dal suo testo, che e' breve.
     try {
       const text = (await client.pageText(tabId)).text.trim();
